@@ -31,6 +31,7 @@ import com.avium.camera.R;
 import com.avium.camera.camera.CameraCatalog;
 import com.avium.camera.camera.CameraEngine;
 import com.avium.camera.camera.CameraMode;
+import com.avium.camera.camera.CameraSettings;
 import com.avium.camera.camera.HdrSetting;
 import com.avium.camera.camera.PhotoFilter;
 import com.avium.camera.camera.PhotoSaver;
@@ -94,6 +95,8 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     private TextView recordTimer;
     private ImageButton pauseButton;
     private ImageButton snapshotButton;
+    private ImageButton settingsButton;
+    private CameraSettings settings;
     private View videoOptions;
     private TextView videoQuality;
     private TextView videoFps;
@@ -178,6 +181,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         recordTimer = findViewById(R.id.record_timer);
         pauseButton = findViewById(R.id.pause_button);
         snapshotButton = findViewById(R.id.snapshot_button);
+        settingsButton = findViewById(R.id.settings_button);
         videoOptions = findViewById(R.id.video_options);
         photoOptions = findViewById(R.id.photo_options);
         filterToggle = findViewById(R.id.filter_toggle);
@@ -194,6 +198,8 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         cameraManager = getSystemService(CameraManager.class);
         photoSaver = new PhotoSaver(getContentResolver());
         engine = new CameraEngine(this, cameraManager, photoSaver);
+        settings = new CameraSettings(this);
+        loadDefaults();
         engine.setListener(this);
         background = Executors.newSingleThreadExecutor();
 
@@ -232,6 +238,19 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         super.onStart();
         visible = true;
         maybeStartCamera();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Defaults may have changed on the settings screen; pick them up before the user sees them.
+        if (settings != null) {
+            loadDefaults();
+            updateVideoOptions();
+            updatePhotoOptions();
+            updateHdrToggle();
+            refreshShutterAndOptions();
+        }
     }
 
     @Override
@@ -364,6 +383,8 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         });
 
         pauseButton.setOnClickListener(v -> togglePause());
+        settingsButton.setOnClickListener(v ->
+                startActivity(new Intent(this, SettingsActivity.class)));
         snapshotButton.setOnClickListener(v -> engine.capturePhoto());
 
         videoQuality.setOnClickListener(v -> {
@@ -477,6 +498,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
 
         hdrToggle.setOnClickListener(v -> {
             hdrSetting = hdrSetting.next();
+            settings.setHdr(hdrSetting);
             engine.setHdr(hdrSetting);
             updateHdrToggle();
         });
@@ -635,6 +657,8 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
 
     /** Filter and watermark apply to saved photos, so they are offered in every non-video mode. */
     private void updatePhotoOptions() {
+        settings.setPhotoFilter(photoFilter);
+        settings.setWatermark(watermarkOn);
         filterToggle.setText(photoFilter.labelRes);
         styleOption(filterToggle, photoFilter != PhotoFilter.NONE);
         styleOption(watermarkToggle, watermarkOn);
@@ -678,6 +702,10 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     }
 
     private void updateVideoOptions() {
+        settings.setVideoQuality(videoQualityChoice);
+        settings.setVideoFps(videoFpsChoice);
+        settings.setVideoAudio(videoAudioOn);
+        settings.setVideoStabilize(videoStabilizeOn);
         videoQuality.setText(qualityLabel(videoQualityChoice));
         videoFps.setText(videoFpsChoice + " fps");
         videoAudio.setText(R.string.record_audio);
@@ -846,6 +874,21 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
 
         rebuildModes(lens);
         refreshShutterAndOptions();
+        if (lens.supportsHdrScene) {
+            // The engine starts with HDR off; send the saved choice for this lens.
+            engine.setHdr(hdrSetting);
+        }
+    }
+
+    /** Reads the saved capture defaults into the controls. Called at launch and on return. */
+    private void loadDefaults() {
+        videoQualityChoice = settings.videoQuality();
+        videoFpsChoice = settings.videoFps();
+        videoAudioOn = settings.videoAudio();
+        videoStabilizeOn = settings.videoStabilize();
+        photoFilter = settings.photoFilter();
+        watermarkOn = settings.watermark();
+        hdrSetting = settings.hdr();
     }
 
     /** Offers only the modes the current lens can run. */
