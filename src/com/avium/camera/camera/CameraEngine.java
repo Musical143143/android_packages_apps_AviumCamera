@@ -37,7 +37,9 @@ import android.util.Rational;
 import android.util.Size;
 import android.view.Surface;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -191,6 +193,47 @@ public final class CameraEngine {
     private PanoramaStitcher panorama;
     private int panoramaFrameCounter;
     private final AtomicBoolean panoramaBusy = new AtomicBoolean();
+
+    // Motion photo: the still is held in memory while a short clip is recorded after it; the
+    // two are then joined into one file. Only touched on the background thread.
+    private static final long MOTION_CLIP_MS = 3000;
+    private byte[] motionStill;
+    private VideoRecorder motionRecorder;
+    private final VideoRecorder.Listener motionListener = new VideoRecorder.Listener() {
+        @Override
+        public void onElapsed(long seconds) {
+        }
+
+        @Override
+        public void onFinished(final Uri uri) {
+            bg.post(new Runnable() {
+                @Override
+                public void run() {
+                    finishMotion(uri);
+                }
+            });
+        }
+
+        @Override
+        public void onFailed(int messageRes) {
+            bg.post(new Runnable() {
+                @Override
+                public void run() {
+                    saveMotionStill(takeMotionStill());
+                }
+            });
+        }
+
+        @Override
+        public void onAutoStopRequested(int messageRes) {
+            bg.post(new Runnable() {
+                @Override
+                public void run() {
+                    stopMotionClip();
+                }
+            });
+        }
+    };
     private final FaceTracker faceTracker = new FaceTracker();
     private final AtomicBoolean faceBusy = new AtomicBoolean();
     private static final int FACE_EVERY_N_FRAMES = 6;
@@ -605,6 +648,10 @@ public final class CameraEngine {
         bg.post(new Runnable() {
             @Override
             public void run() {
+                if (motionRecorder != null) {
+                    // A motion clip is still recording; the next still waits for it.
+                    return;
+                }
                 if (mode == CameraMode.PANORAMA) {
                     togglePanorama();
                 } else {
@@ -1333,6 +1380,10 @@ public final class CameraEngine {
                         ByteBuffer buffer = image.getPlanes()[0].getBuffer();
                         byte[] bytes = new byte[buffer.remaining()];
                         buffer.get(bytes);
+                        if (mode == CameraMode.MOTION && activeRecorder == null && motionRecorder == null) {
+                            startMotionClip(bytes);
+                            return;
+                        }
                         PhotoPostProcessor.Options options = new PhotoPostProcessor.Options(
                                 photoFilter, watermarkOn, jpegOrientation(),
                                 mode == CameraMode.DOCUMENT,
@@ -1795,6 +1846,108 @@ public final class CameraEngine {
             @Override
             public void run() {
                 target.onPanoramaResult(saved, frames);
+            }
+        });
+    }
+
+    /**
+     * Starts the clip that follows a motion-photo still. The still is kept as taken, without the
+     * photo filter or watermark, because it has to be joined with the clip unchanged.
+     */
+    private void startMotionClip(byte[] still) {
+        motionStill = still;
+        VideoRecorder recorder = new VideoRecorder(context, motionListener);
+        motionRecorder = recorder;
+        VideoRecorder.Config config = new VideoRecorder.Config(
+                VideoRecorder.Quality.HD_720, 30, false, false);
+        beginRecording(config, recorder);
+        if (activeRecorder != recorder) {
+            // beginRecording reported the failure through the listener, which saves the still.
+            return;
+        }
+        bg.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                stopMotionClip();
+            }
+        }, MOTION_CLIP_MS);
+    }
+
+    private void stopMotionClip() {
+        if (motionRecorder != null && activeRecorder == motionRecorder) {
+            endRecording(true);
+        }
+    }
+
+    /** Takes the held still and clears the motion state. Background thread only. */
+    private byte[] takeMotionStill() {
+        byte[] still = motionStill;
+        motionStill = null;
+        motionRecorder = null;
+        return still;
+    }
+
+    /** Joins the held still with the finished clip, then removes the clip from the gallery. */
+    private void finishMotion(Uri clip) {
+        byte[] still = takeMotionStill();
+        if (still == null) {
+            return;
+        }
+        byte[] file = null;
+        try {
+            byte[] video = readClip(clip);
+            file = MotionPhoto.build(still, video, 0L);
+        } catch (IOException | IllegalArgumentException | RuntimeException e) {
+            Log.w(TAG, "Motion photo join failed; saving the still only", e);
+        }
+        try {
+            context.getContentResolver().delete(clip, null, null);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not remove the temporary clip", e);
+        }
+        saveMotionStill(file != null ? file : still);
+    }
+
+    private byte[] readClip(Uri clip) throws IOException {
+        try (InputStream in = context.getContentResolver().openInputStream(clip)) {
+            if (in == null) {
+                throw new IOException("Clip unavailable");
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        }
+    }
+
+    private void saveMotionStill(final byte[] bytes) {
+        if (bytes == null) {
+            return;
+        }
+        photoSaver.saveWith(PhotoSaver.MIME_JPEG, ".jpg", new PhotoSaver.StreamWriter() {
+            @Override
+            public void write(OutputStream out) throws IOException {
+                out.write(bytes);
+            }
+        }, new PhotoSaver.Callback() {
+            @Override
+            public void onSaved(final Uri uri) {
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (listener != null) {
+                            listener.onPhotoSaved(uri);
+                        }
+                    }
+                });
+            }
+
+            @Override
+            public void onFailed(final Exception e) {
+                postPhotoFailed(e);
             }
         });
     }

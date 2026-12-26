@@ -44,6 +44,7 @@
     <string name="settings_watermark">Watermark photos by default</string>
     <string name="mode_portrait">Portrait (est.)</string>
     <string name="mode_panorama">Panorama</string>
+    <string name="mode_motion">Motion</string>
     <string name="panorama_start">Sweep slowly across the scene, then tap the shutter to finish</string>
     <string name="panorama_frames">Panorama: %1$d frames</string>
     <string name="panorama_saved">Panorama saved</string>

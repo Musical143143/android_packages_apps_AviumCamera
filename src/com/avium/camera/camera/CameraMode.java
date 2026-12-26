@@ -42,6 +42,12 @@ public enum CameraMode {
     PANORAMA(R.string.mode_panorama, CameraMetadata.CONTROL_SCENE_MODE_DISABLED),
 
     /**
+     * Motion photo: a still followed by a short clip, saved as one file that plays the clip on
+     * tap in viewers that support the motion photo format (see MotionPhoto).
+     */
+    MOTION(R.string.mode_motion, CameraMetadata.CONTROL_SCENE_MODE_DISABLED),
+
+    /**
      * Video. The shutter records instead of capturing a still. No scene mode: scene modes
      * are not defined for recording sessions.
      */
@@ -68,6 +74,7 @@ public enum CameraMode {
             case DOCUMENT:
             case PORTRAIT:
             case PANORAMA:
+            case MOTION:
             case VIDEO:
             default:
                 return true;
