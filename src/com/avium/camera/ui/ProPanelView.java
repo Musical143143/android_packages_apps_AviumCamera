@@ -199,7 +199,7 @@ public final class ProPanelView extends LinearLayout {
         addView(overlays);
 
         // Until the first capability report, nothing is available.
-        setCapabilities(new ProSettings.Capabilities(false, null, null, 0f, new int[0], false, false));
+        setCapabilities(ProSettings.unavailable());
     }
 
     public void setCallback(Callback callback) {

@@ -29,4 +29,25 @@
     <string name="photo_failed_storage">Could not save. Storage may be full.</string>
     <string name="pro_label">PRO</string>
     <string name="pro_mode">Pro controls</string>
+    <string name="mode_video">Video</string>
+    <string name="record_start">Start recording</string>
+    <string name="record_stop">Stop recording</string>
+    <string name="record_pause">Pause recording</string>
+    <string name="record_resume">Resume recording</string>
+    <string name="record_indicator">Recording</string>
+    <string name="record_paused_indicator">Paused</string>
+    <string name="record_saved">Video saved</string>
+    <string name="record_quality">Video resolution</string>
+    <string name="record_fps">Frame rate</string>
+    <string name="record_audio">Audio</string>
+    <string name="record_stabilize">Stabilize</string>
+    <string name="record_error_not_ready">The camera is not ready to record.</string>
+    <string name="record_error_storage">Not enough free storage to record.</string>
+    <string name="record_error_setup">This device could not set up recording at this quality.</string>
+    <string name="record_error_start">The recording could not start.</string>
+    <string name="record_error_too_short">The recording was too short to save.</string>
+    <string name="record_error_finalize">The video could not be finalized.</string>
+    <string name="record_auto_stop_storage">Storage is almost full. The recording was saved.</string>
+    <string name="record_auto_stop_thermal">The device is too hot. The recording was saved.</string>
+    <string name="record_permission_audio">Audio is off because microphone access was not granted.</string>
 </resources>

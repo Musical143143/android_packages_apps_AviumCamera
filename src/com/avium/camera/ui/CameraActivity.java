@@ -1,6 +1,7 @@
 package com.avium.camera.ui;
 
 import android.Manifest;
+import android.animation.ObjectAnimator;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
@@ -32,6 +33,7 @@ import com.avium.camera.camera.CameraEngine;
 import com.avium.camera.camera.CameraMode;
 import com.avium.camera.camera.PhotoSaver;
 import com.avium.camera.camera.ProSettings;
+import com.avium.camera.camera.VideoRecorder;
 import com.avium.camera.ui.glass.ExposureSliderView;
 import com.avium.camera.ui.glass.FocusRingView;
 import com.avium.camera.ui.glass.GridOverlayView;
@@ -44,6 +46,7 @@ import com.avium.camera.ui.glass.ShutterButton;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -56,6 +59,7 @@ import java.util.concurrent.Executors;
 public final class CameraActivity extends Activity implements CameraEngine.Listener {
 
     private static final int REQUEST_PERMISSIONS = 42;
+    private static final int REQUEST_AUDIO = 43;
     private static final long STATUS_HOLD_MS = 2500L;
 
     private CameraPreviewView preview;
@@ -81,6 +85,29 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     private ShutterButton shutter;
     private View topBar;
     private View controls;
+
+    // Video recording UI. The engine owns the session; VideoRecorder owns the file.
+    private View recordStatus;
+    private View recordDot;
+    private TextView recordTimer;
+    private ImageButton pauseButton;
+    private View videoOptions;
+    private TextView videoQuality;
+    private TextView videoFps;
+    private TextView videoAudio;
+    private TextView videoStabilize;
+    private ObjectAnimator dotPulse;
+    private boolean recordingActive;
+    private boolean recordingPaused;
+    private boolean recordingStopping;
+    private boolean pendingAudioRecord;
+    private long recordElapsed;
+    /** A notice to show with the saved video, such as an automatic stop for storage or heat. */
+    private int pendingNoticeRes;
+    private VideoRecorder.Quality videoQualityChoice = VideoRecorder.Quality.FHD_1080;
+    private int videoFpsChoice = 30;
+    private boolean videoAudioOn = true;
+    private boolean videoStabilizeOn;
 
     private CameraManager cameraManager;
     private PhotoSaver photoSaver;
@@ -135,6 +162,19 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         shutter = findViewById(R.id.shutter);
         topBar = findViewById(R.id.top_bar);
         controls = findViewById(R.id.controls);
+        recordStatus = findViewById(R.id.record_status);
+        recordDot = findViewById(R.id.record_dot);
+        recordTimer = findViewById(R.id.record_timer);
+        pauseButton = findViewById(R.id.pause_button);
+        videoOptions = findViewById(R.id.video_options);
+        videoQuality = findViewById(R.id.video_quality);
+        videoFps = findViewById(R.id.video_fps);
+        videoAudio = findViewById(R.id.video_audio);
+        videoStabilize = findViewById(R.id.video_stabilize);
+        dotPulse = ObjectAnimator.ofFloat(recordDot, View.ALPHA, 1f, 0.25f);
+        dotPulse.setDuration(700);
+        dotPulse.setRepeatCount(ObjectAnimator.INFINITE);
+        dotPulse.setRepeatMode(ObjectAnimator.REVERSE);
 
         cameraManager = getSystemService(CameraManager.class);
         photoSaver = new PhotoSaver(getContentResolver());
@@ -197,6 +237,19 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_AUDIO) {
+            // Audio is optional: a denial still records video, with a notice.
+            boolean granted = grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (!granted) {
+                showStatus(getString(R.string.record_permission_audio), false);
+            }
+            if (pendingAudioRecord) {
+                pendingAudioRecord = false;
+                beginRecordingUi(granted);
+            }
+            return;
+        }
         if (requestCode != REQUEST_PERMISSIONS) {
             return;
         }
@@ -287,7 +340,34 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     }
 
     private void setupControls() {
-        shutter.setOnShutterListener(() -> engine.capturePhoto());
+        shutter.setOnShutterListener(() -> {
+            if (mode == CameraMode.VIDEO) {
+                toggleRecording();
+            } else {
+                engine.capturePhoto();
+            }
+        });
+
+        pauseButton.setOnClickListener(v -> togglePause());
+
+        videoQuality.setOnClickListener(v -> {
+            VideoRecorder.Quality[] all = VideoRecorder.Quality.values();
+            videoQualityChoice = all[(videoQualityChoice.ordinal() + 1) % all.length];
+            updateVideoOptions();
+        });
+        videoFps.setOnClickListener(v -> {
+            videoFpsChoice = videoFpsChoice == 30 ? 60 : 30;
+            updateVideoOptions();
+        });
+        videoAudio.setOnClickListener(v -> {
+            videoAudioOn = !videoAudioOn;
+            updateVideoOptions();
+        });
+        videoStabilize.setOnClickListener(v -> {
+            videoStabilizeOn = !videoStabilizeOn;
+            updateVideoOptions();
+        });
+        updateVideoOptions();
 
         flashButton.setOnClickListener(v -> {
             flashOn = !flashOn;
@@ -388,9 +468,13 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         });
 
         modeSelector.setOnSegmentSelectedListener(index -> {
+            if (recordingActive) {
+                return; // The mode row is locked while recording.
+            }
             if (index >= 0 && index < modes.size()) {
                 mode = modes.get(index);
                 engine.setMode(mode);
+                refreshShutterAndOptions();
             }
         });
     }
@@ -398,6 +482,199 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     // ------------------------------------------------------------------
     // Camera discovery and lens/mode selection.
     // ------------------------------------------------------------------
+
+    // ------------------------------------------------------------------
+    // Video recording (UI side).
+    // ------------------------------------------------------------------
+
+    private void toggleRecording() {
+        if (recordingActive) {
+            stopRecordingFromUi();
+        } else {
+            startRecordingFromUi();
+        }
+    }
+
+    private void startRecordingFromUi() {
+        if (recordingActive || catalog == null) {
+            return;
+        }
+        if (videoAudioOn && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            pendingAudioRecord = true;
+            requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, REQUEST_AUDIO);
+            return;
+        }
+        beginRecordingUi(true);
+    }
+
+    /** Starts the recording. {@code microphoneAllowed} is false when the user declined audio. */
+    private void beginRecordingUi(boolean microphoneAllowed) {
+        boolean audio = videoAudioOn && microphoneAllowed;
+        VideoRecorder recorder = new VideoRecorder(this, videoListener);
+        VideoRecorder.Config config = new VideoRecorder.Config(
+                videoQualityChoice, videoFpsChoice, videoStabilizeOn, audio);
+        recordingActive = true;
+        recordingPaused = false;
+        recordingStopping = false;
+        pendingNoticeRes = 0;
+        recordDot.setAlpha(1f);
+        recordStatus.setVisibility(View.VISIBLE);
+        pauseButton.setVisibility(View.VISIBLE);
+        pauseButton.setImageResource(R.drawable.ic_record_pause);
+        pauseButton.setContentDescription(getString(R.string.record_pause));
+        updateRecordTimer(0);
+        dotPulse.start();
+        shutter.setRecording(true);
+        setRecordingLocked(true);
+        refreshShutterAndOptions();
+        engine.startRecording(config, recorder);
+    }
+
+    private void stopRecordingFromUi() {
+        if (!recordingActive || recordingStopping) {
+            return;
+        }
+        recordingStopping = true;
+        engine.stopRecording();
+    }
+
+    private void togglePause() {
+        if (!recordingActive || recordingStopping) {
+            return;
+        }
+        recordingPaused = !recordingPaused;
+        if (recordingPaused) {
+            engine.pauseRecording();
+            dotPulse.cancel();
+            recordDot.setAlpha(0.35f);
+        } else {
+            engine.resumeRecording();
+            recordDot.setAlpha(1f);
+            dotPulse.start();
+        }
+        pauseButton.setImageResource(recordingPaused
+                ? R.drawable.ic_record_resume : R.drawable.ic_record_pause);
+        pauseButton.setContentDescription(getString(
+                recordingPaused ? R.string.record_resume : R.string.record_pause));
+        updateRecordTimer(recordElapsed);
+    }
+
+    /** Returns the top bar and controls to their idle state once the file is finished. */
+    private void finishRecordingUi() {
+        recordingActive = false;
+        recordingPaused = false;
+        recordingStopping = false;
+        dotPulse.cancel();
+        recordDot.setAlpha(1f);
+        recordStatus.setVisibility(View.GONE);
+        pauseButton.setVisibility(View.GONE);
+        shutter.setRecording(false);
+        setRecordingLocked(false);
+        refreshShutterAndOptions();
+    }
+
+    /** Dims and disables the controls that cannot change while a take is running. */
+    private void setRecordingLocked(boolean locked) {
+        View[] lockable = {lensSelector, modeSelector, switchButton, flashButton, proToggle, rawToggle};
+        for (View v : lockable) {
+            v.setEnabled(!locked);
+            v.setAlpha(locked ? 0.4f : 1f);
+        }
+    }
+
+    /** Shows the video options only in video mode and only when no take is running. */
+    private void refreshShutterAndOptions() {
+        boolean video = mode == CameraMode.VIDEO;
+        shutter.setVideoMode(video);
+        videoOptions.setVisibility(video && !recordingActive ? View.VISIBLE : View.GONE);
+    }
+
+    private void updateRecordTimer(long seconds) {
+        recordElapsed = seconds;
+        String time = formatElapsed(seconds);
+        recordTimer.setText(recordingPaused
+                ? getString(R.string.record_paused_indicator) + "  " + time : time);
+    }
+
+    private static String formatElapsed(long seconds) {
+        long h = seconds / 3600;
+        long m = (seconds % 3600) / 60;
+        long s = seconds % 60;
+        return h > 0
+                ? String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+                : String.format(Locale.US, "%02d:%02d", m, s);
+    }
+
+    private void updateVideoOptions() {
+        videoQuality.setText(qualityLabel(videoQualityChoice));
+        videoFps.setText(videoFpsChoice + " fps");
+        videoAudio.setText(R.string.record_audio);
+        videoStabilize.setText(R.string.record_stabilize);
+        styleOption(videoQuality, true);
+        styleOption(videoFps, true);
+        styleOption(videoAudio, videoAudioOn);
+        styleOption(videoStabilize, videoStabilizeOn);
+    }
+
+    private void styleOption(TextView option, boolean on) {
+        option.setTextColor(getColor(on ? R.color.accent : R.color.label_secondary));
+        option.setSelected(on);
+    }
+
+    private static String qualityLabel(VideoRecorder.Quality quality) {
+        switch (quality) {
+            case HD_720:
+                return "720p";
+            case UHD_4K:
+                return "4K";
+            case FHD_1080:
+            default:
+                return "1080p";
+        }
+    }
+
+    /** Recorder callbacks arrive on the main thread. */
+    private final VideoRecorder.Listener videoListener = new VideoRecorder.Listener() {
+        @Override
+        public void onElapsed(long seconds) {
+            updateRecordTimer(seconds);
+        }
+
+        @Override
+        public void onFinished(Uri uri) {
+            finishRecordingUi();
+            lastPhotoUri = uri;
+            showStatus(getString(pendingNoticeRes != 0 ? pendingNoticeRes : R.string.record_saved), false);
+            pendingNoticeRes = 0;
+            showVideoThumbnail(uri);
+        }
+
+        @Override
+        public void onFailed(int messageRes) {
+            finishRecordingUi();
+            pendingNoticeRes = 0;
+            showStatus(getString(messageRes), false);
+        }
+
+        @Override
+        public void onAutoStopRequested(int messageRes) {
+            // Keep the file that was captured. The notice is shown once it is saved.
+            pendingNoticeRes = messageRes;
+            stopRecordingFromUi();
+        }
+    };
+
+    private void showVideoThumbnail(Uri uri) {
+        background.execute(() -> {
+            try {
+                Bitmap thumb = getContentResolver().loadThumbnail(uri, new Size(256, 256), null);
+                runOnUiThread(() -> galleryThumbnail.setImageBitmap(thumb));
+            } catch (IOException e) {
+                // The video is saved; only the preview thumbnail is missing.
+            }
+        });
+    }
 
     private void discoverCameras() {
         background.execute(() -> {
@@ -497,6 +774,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         proPanel.resetManual();
 
         rebuildModes(lens);
+        refreshShutterAndOptions();
     }
 
     /** Offers only the modes the current lens can run. */
@@ -635,6 +913,10 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
 
     @Override
     public void onCameraError(int messageRes, boolean fatal) {
+        // A camera error ends the take; the engine saves whatever was recorded.
+        if (recordingActive) {
+            stopRecordingFromUi();
+        }
         showStatus(getString(messageRes), fatal);
     }
 
@@ -652,9 +934,13 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         if (lastPhotoUri == null) {
             return;
         }
+        String type = getContentResolver().getType(lastPhotoUri);
+        if (type == null) {
+            type = "image/*";
+        }
         try {
             startActivity(new Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(lastPhotoUri, "image/jpeg")
+                    .setDataAndType(lastPhotoUri, type)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
         } catch (ActivityNotFoundException e) {
             Toast.makeText(this, R.string.open_gallery, Toast.LENGTH_SHORT).show();

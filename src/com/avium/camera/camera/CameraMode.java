@@ -21,7 +21,13 @@ public enum CameraMode {
     NIGHT(R.string.mode_night, CameraMetadata.CONTROL_SCENE_MODE_NIGHT),
 
     /** HDR scene mode, using the HAL's multi-frame HDR pipeline. */
-    HDR(R.string.mode_hdr, CameraMetadata.CONTROL_SCENE_MODE_HDR);
+    HDR(R.string.mode_hdr, CameraMetadata.CONTROL_SCENE_MODE_HDR),
+
+    /**
+     * Video. The shutter records instead of capturing a still. No scene mode: scene modes
+     * are not defined for recording sessions.
+     */
+    VIDEO(R.string.mode_video, CameraMetadata.CONTROL_SCENE_MODE_DISABLED);
 
     public final int labelRes;
     /** Value written to CONTROL_SCENE_MODE. CONTROL_SCENE_MODE_DISABLED means plain AE/AF. */
@@ -40,6 +46,7 @@ public enum CameraMode {
             case HDR:
                 return lens != null && lens.supportsHdrScene;
             case PHOTO:
+            case VIDEO:
             default:
                 return true;
         }

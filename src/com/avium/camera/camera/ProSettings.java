@@ -61,6 +61,11 @@ public final class ProSettings {
     private boolean afLock;
     private Float lastFocusDistance;
 
+    /** Capabilities of a lens that reports nothing: every manual control is unavailable. */
+    public static Capabilities unavailable() {
+        return describe(null);
+    }
+
     public static Capabilities describe(CameraCharacteristics c) {
         if (c == null) {
             return new Capabilities(false, null, null, 0f, new int[0], false, false);

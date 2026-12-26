@@ -24,6 +24,7 @@ import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.ExifInterface;
 import android.media.Image;
 import android.media.ImageReader;
+import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -128,6 +129,16 @@ public final class CameraEngine {
     /** Current display rotation in degrees (0, 90, 180, 270). Read on the background thread. */
     private int displayRotation;
     private final ProSettings pro = new ProSettings();
+
+    // Video recording. While activeRecorder is set, the session outputs are the preview and the
+    // recorder surface only. The recorder itself starts once that session is configured.
+    private VideoRecorder activeRecorder;
+    private boolean recordingStarted;
+    private Range<Integer> recordFpsRange;
+    private int recordStabilization = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF;
+    /** A recorder waiting for its session's onClosed before it is finalized. */
+    private VideoRecorder pendingRecorderStop;
+    private static final long SESSION_CLOSE_TIMEOUT_MS = 1500;
 
     // Analysis stream: a small YUV preview copy used for the histogram and zebra overlay.
     // Enabled only while the Pro overlays are on, because it costs a stream and CPU time.
@@ -381,7 +392,8 @@ public final class CameraEngine {
                     return;
                 }
                 analysisEnabled = enabled;
-                if (started && device != null) {
+                // While recording the session must not be rebuilt; the flag applies after stop.
+                if (started && device != null && activeRecorder == null) {
                     rebuildSession();
                 }
             }
@@ -400,9 +412,58 @@ public final class CameraEngine {
                     return;
                 }
                 rawEnabled = enabled;
-                if (started && device != null) {
+                if (started && device != null && activeRecorder == null) {
                     rebuildSession();
                 }
+            }
+        });
+    }
+
+    /**
+     * Starts recording into {@code recorder}. The camera session is rebuilt with the recorder's
+     * surface, and recording begins when that session is configured. Any failure is reported
+     * through the recorder's listener, so the UI only needs to handle that one path.
+     */
+    public void startRecording(final VideoRecorder.Config config, final VideoRecorder recorder) {
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                beginRecording(config, recorder);
+            }
+        });
+    }
+
+    /** Pauses the active recording. Paused time is excluded from the recording length. */
+    public void pauseRecording() {
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                VideoRecorder recording = activeRecorder;
+                if (recording != null && recordingStarted) {
+                    recording.pause();
+                }
+            }
+        });
+    }
+
+    public void resumeRecording() {
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                VideoRecorder recording = activeRecorder;
+                if (recording != null && recordingStarted) {
+                    recording.resume();
+                }
+            }
+        });
+    }
+
+    /** Stops the current recording, finalizes the file, and restores the photo preview session. */
+    public void stopRecording() {
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                endRecording(true);
             }
         });
     }
@@ -487,6 +548,7 @@ public final class CameraEngine {
         @Override
         public void onDisconnected(CameraDevice cameraDevice) {
             opening = false;
+            endRecording(false);
             cameraDevice.close();
             if (device == cameraDevice) {
                 closeSession();
@@ -502,6 +564,7 @@ public final class CameraEngine {
         public void onError(CameraDevice cameraDevice, int error) {
             Log.e(TAG, "Camera device error " + error);
             opening = false;
+            endRecording(false);
             cameraDevice.close();
             if (device == cameraDevice) {
                 closeSession();
@@ -594,12 +657,18 @@ public final class CameraEngine {
 
             List<Surface> outputs = new ArrayList<>();
             outputs.add(previewSurface);
-            outputs.add(jpegReader.getSurface());
-            if (rawReader != null) {
-                outputs.add(rawReader.getSurface());
-            }
-            if (analysisReader != null) {
-                outputs.add(analysisReader.getSurface());
+            VideoRecorder recording = activeRecorder;
+            if (recording != null) {
+                // Recording uses the preview and the recorder only; stills and analysis wait.
+                outputs.add(recording.getSurface());
+            } else {
+                outputs.add(jpegReader.getSurface());
+                if (rawReader != null) {
+                    outputs.add(rawReader.getSurface());
+                }
+                if (analysisReader != null) {
+                    outputs.add(analysisReader.getSurface());
+                }
             }
             device.createCaptureSession(outputs, sessionCallback, bg);
         } catch (CameraAccessException | IllegalStateException e) {
@@ -614,9 +683,22 @@ public final class CameraEngine {
                 public void onConfigured(CameraCaptureSession configured) {
                     if (device == null || !started) {
                         configured.close();
+                        // The session closed before it could record; drop the recording.
+                        endRecording(false);
                         return;
                     }
                     session = configured;
+                    if (activeRecorder != null && !recordingStarted) {
+                        if (activeRecorder.start()) {
+                            recordingStarted = true;
+                        } else {
+                            // The recorder has already reported why; fall back to the preview.
+                            activeRecorder = null;
+                            recordFpsRange = null;
+                            rebuildSession();
+                            return;
+                        }
+                    }
                     applyRepeating();
                     final ProSettings.Capabilities proCaps = ProSettings.describe(characteristics);
                     ui.post(new Runnable() {
@@ -649,22 +731,172 @@ public final class CameraEngine {
                 }
 
                 @Override
+                public void onClosed(CameraCaptureSession closed) {
+                    // Frames have stopped; a recording waiting on this session can be finalized.
+                    stopPendingRecorder();
+                }
+
+                @Override
                 public void onConfigureFailed(CameraCaptureSession failed) {
                     Log.e(TAG, "Session configuration failed");
+                    endRecording(false);
                     postError(R.string.camera_error_configure, false);
                 }
             };
 
-    /** Builds the repeating preview request from the current settings and submits it. */
+    /**
+     * Validates the request, picks sizes and frame rate, and rebuilds the session with the
+     * recorder surface. Recording starts once that session is configured.
+     */
+    private void beginRecording(VideoRecorder.Config config, VideoRecorder recorder) {
+        if (activeRecorder != null || !started || device == null || previewSurface == null
+                || lens == null || characteristics == null) {
+            recorder.cancel(R.string.record_error_not_ready);
+            return;
+        }
+        StreamConfigurationMap map = characteristics.get(
+                CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        Size size = map == null ? null
+                : chooseVideoSize(map.getOutputSizes(MediaRecorder.class), config.quality.height);
+        if (size == null) {
+            recorder.cancel(R.string.record_error_setup);
+            return;
+        }
+        Range<Integer> range = chooseFpsRange(
+                characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES),
+                config.fps);
+        int fps = range != null ? range.getUpper() : config.fps;
+        int[] stabModes = characteristics.get(
+                CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES);
+        int stabilization = config.stabilize
+                && containsInt(stabModes, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)
+                ? CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                : CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF;
+
+        VideoRecorder.Config adjusted = new VideoRecorder.Config(
+                config.quality, fps, config.stabilize, config.audio);
+        // prepare() reports its own failures through the recorder listener.
+        if (!recorder.prepare(adjusted, size, jpegOrientation())) {
+            return;
+        }
+        activeRecorder = recorder;
+        recordingStarted = false;
+        recordFpsRange = range;
+        recordStabilization = stabilization;
+        rebuildSession();
+    }
+
+    /**
+     * Stops recording. The session is closed before the recorder stops, so no frame can be
+     * written after the file is finalized. The photo preview session is restored when asked.
+     */
+    private void endRecording(boolean reopenPreview) {
+        VideoRecorder recording = activeRecorder;
+        if (recording == null) {
+            return;
+        }
+        boolean wasStarted = recordingStarted;
+        activeRecorder = null;
+        recordingStarted = false;
+        recordFpsRange = null;
+        if (!wasStarted) {
+            closeSession();
+            recording.cancel(R.string.record_error_start);
+        } else if (session != null) {
+            // close() is asynchronous: the recorder stops only once the session reports closed,
+            // so no frame can reach MediaRecorder after it is finalized.
+            pendingRecorderStop = recording;
+            closeSession();
+            bg.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    stopPendingRecorder();
+                }
+            }, SESSION_CLOSE_TIMEOUT_MS);
+        } else {
+            recording.stop();
+        }
+        if (reopenPreview && started && device != null) {
+            rebuildSession();
+        }
+    }
+
+    /** Stops the recorder that was waiting for its session to close, if it still is. */
+    private void stopPendingRecorder() {
+        VideoRecorder waiting = pendingRecorderStop;
+        if (waiting != null) {
+            pendingRecorderStop = null;
+            waiting.stop();
+        }
+    }
+
+    /** The 16:9 size at or below the target height, largest first; any aspect if none fits. */
+    static Size chooseVideoSize(Size[] sizes, int targetHeight) {
+        if (sizes == null || sizes.length == 0) {
+            return null;
+        }
+        final float sixteenNine = 16f / 9f;
+        Size best = null;
+        for (Size s : sizes) {
+            if (Math.abs((float) s.getWidth() / s.getHeight() - sixteenNine) > 0.02f) {
+                continue;
+            }
+            if (s.getHeight() > targetHeight) {
+                continue;
+            }
+            if (best == null || s.getHeight() > best.getHeight()) {
+                best = s;
+            }
+        }
+        return best != null ? best : chooseBySize(sizes, sixteenNine, Long.MAX_VALUE);
+    }
+
+    /**
+     * Range with the highest upper bound not above {@code fps}, preferring a fixed range
+     * (lower == upper). Null if the lens offers nothing at or below that rate.
+     */
+    static Range<Integer> chooseFpsRange(Range<Integer>[] ranges, int fps) {
+        if (ranges == null) {
+            return null;
+        }
+        Range<Integer> best = null;
+        for (Range<Integer> r : ranges) {
+            if (r.getUpper() > fps) {
+                continue;
+            }
+            if (best == null || r.getUpper() > best.getUpper()
+                    || (r.getUpper().equals(best.getUpper()) && r.getLower() > best.getLower())) {
+                best = r;
+            }
+        }
+        return best;
+    }
+
+    /** Video-only request settings, applied after the shared ones. */
+    private void applyVideoSettings(CaptureRequest.Builder builder) {
+        if (recordFpsRange != null) {
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, recordFpsRange);
+        }
+        builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, recordStabilization);
+    }
+
+    /** Builds the repeating request from the current settings and submits it. */
     private void applyRepeating() {
         if (session == null || device == null) {
             return;
         }
+        VideoRecorder recording = activeRecorder;
         try {
             CaptureRequest.Builder builder = device.createCaptureRequest(
-                    CameraDevice.TEMPLATE_PREVIEW);
+                    recording != null ? CameraDevice.TEMPLATE_RECORD : CameraDevice.TEMPLATE_PREVIEW);
             builder.addTarget(previewSurface);
+            if (recording != null) {
+                builder.addTarget(recording.getSurface());
+            }
             applyCommon(builder);
+            if (recording != null) {
+                applyVideoSettings(builder);
+            }
             session.setRepeatingRequest(builder.build(), new CaptureCallbackAdapter() {
                 @Override
                 public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest request,
@@ -794,6 +1026,11 @@ public final class CameraEngine {
     }
 
     private void captureStill() {
+        if (activeRecorder != null) {
+            // Stills need the photo session; the recording session has no JPEG output.
+            postPhotoFailed(new IllegalStateException("Stop recording before taking a photo."));
+            return;
+        }
         if (session == null || device == null || jpegReader == null) {
             postPhotoFailed(new IllegalStateException("Camera is not ready."));
             return;
@@ -1060,6 +1297,7 @@ public final class CameraEngine {
     }
 
     private void closeCamera() {
+        endRecording(false);
         closeSession();
         if (jpegReader != null) {
             jpegReader.close();

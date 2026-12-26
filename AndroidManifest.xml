@@ -5,6 +5,8 @@
     android:versionName="0.1.0">
 
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Optional: video without audio still works if the user declines the microphone. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- Camera hardware is optional so the app still installs on devices without it. -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
