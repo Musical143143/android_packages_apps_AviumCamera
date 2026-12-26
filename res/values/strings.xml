@@ -39,6 +39,7 @@
     <string name="record_resume">Resume recording</string>
     <string name="record_indicator">Recording</string>
     <string name="record_paused_indicator">Paused</string>
+    <string name="record_snapshot">Take photo during recording</string>
     <string name="record_saved">Video saved</string>
     <string name="record_quality">Video resolution</string>
     <string name="record_fps">Frame rate</string>

@@ -92,6 +92,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     private View recordDot;
     private TextView recordTimer;
     private ImageButton pauseButton;
+    private ImageButton snapshotButton;
     private View videoOptions;
     private TextView videoQuality;
     private TextView videoFps;
@@ -170,6 +171,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         recordDot = findViewById(R.id.record_dot);
         recordTimer = findViewById(R.id.record_timer);
         pauseButton = findViewById(R.id.pause_button);
+        snapshotButton = findViewById(R.id.snapshot_button);
         videoOptions = findViewById(R.id.video_options);
         videoQuality = findViewById(R.id.video_quality);
         videoFps = findViewById(R.id.video_fps);
@@ -353,6 +355,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         });
 
         pauseButton.setOnClickListener(v -> togglePause());
+        snapshotButton.setOnClickListener(v -> engine.capturePhoto());
 
         videoQuality.setOnClickListener(v -> {
             VideoRecorder.Quality[] all = VideoRecorder.Quality.values();
@@ -531,6 +534,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         recordDot.setAlpha(1f);
         recordStatus.setVisibility(View.VISIBLE);
         pauseButton.setVisibility(View.VISIBLE);
+        snapshotButton.setVisibility(View.VISIBLE);
         pauseButton.setImageResource(R.drawable.ic_record_pause);
         pauseButton.setContentDescription(getString(R.string.record_pause));
         updateRecordTimer(0);
@@ -579,6 +583,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         recordDot.setAlpha(1f);
         recordStatus.setVisibility(View.GONE);
         pauseButton.setVisibility(View.GONE);
+        snapshotButton.setVisibility(View.GONE);
         shutter.setRecording(false);
         setRecordingLocked(false);
         refreshShutterAndOptions();

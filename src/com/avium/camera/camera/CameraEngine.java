@@ -139,6 +139,9 @@ public final class CameraEngine {
     /** A recorder waiting for its session's onClosed before it is finalized. */
     private VideoRecorder pendingRecorderStop;
     private static final long SESSION_CLOSE_TIMEOUT_MS = 1500;
+    /** JPEG output used for video snapshots, sized to the recording (guaranteed alongside video). */
+    private ImageReader snapshotReader;
+    private Size recordSize;
 
     // HDR. AUTO needs the analysis stream to measure the scene, so it counts as wanting analysis.
     private HdrSetting hdrSetting = HdrSetting.OFF;
@@ -688,8 +691,10 @@ public final class CameraEngine {
             outputs.add(previewSurface);
             VideoRecorder recording = activeRecorder;
             if (recording != null) {
-                // Recording uses the preview and the recorder only; stills and analysis wait.
+                // Recording uses the preview, the recorder and a recording-sized JPEG for video
+                // snapshots. Stills at photo size and analysis wait until the take ends.
                 outputs.add(recording.getSurface());
+                outputs.add(ensureSnapshotReader().getSurface());
             } else {
                 outputs.add(jpegReader.getSurface());
                 if (rawReader != null) {
@@ -812,6 +817,7 @@ public final class CameraEngine {
         recordingStarted = false;
         recordFpsRange = range;
         recordStabilization = stabilization;
+        recordSize = size;
         rebuildSession();
     }
 
@@ -992,6 +998,20 @@ public final class CameraEngine {
         return mode.sceneMode;
     }
 
+    /** The JPEG reader for video snapshots, created at the recording size. */
+    private ImageReader ensureSnapshotReader() {
+        if (snapshotReader == null || snapshotReader.getWidth() != recordSize.getWidth()
+                || snapshotReader.getHeight() != recordSize.getHeight()) {
+            if (snapshotReader != null) {
+                snapshotReader.close();
+            }
+            snapshotReader = ImageReader.newInstance(recordSize.getWidth(), recordSize.getHeight(),
+                    ImageFormat.JPEG, JPEG_MAX_IMAGES);
+            snapshotReader.setOnImageAvailableListener(onJpegAvailable, bg);
+        }
+        return snapshotReader;
+    }
+
     /** Whether the analysis stream must run: for the overlays, or to measure the scene for AUTO HDR. */
     private boolean wantsAnalysis() {
         return analysisEnabled || (hdrSetting == HdrSetting.AUTO && lens != null && lens.supportsHdrScene);
@@ -1094,25 +1114,28 @@ public final class CameraEngine {
     }
 
     private void captureStill() {
-        if (activeRecorder != null) {
-            // Stills need the photo session; the recording session has no JPEG output.
-            postPhotoFailed(new IllegalStateException("Stop recording before taking a photo."));
+        // While recording, a still is a video snapshot: JPEG at the recording size, no RAW.
+        final boolean snapshot = activeRecorder != null;
+        if (snapshot && !recordingStarted) {
+            postPhotoFailed(new IllegalStateException("Recording is still starting."));
             return;
         }
-        if (session == null || device == null || jpegReader == null) {
+        ImageReader target = snapshot ? snapshotReader : jpegReader;
+        if (session == null || device == null || target == null) {
             postPhotoFailed(new IllegalStateException("Camera is not ready."));
             return;
         }
         try {
-            CaptureRequest.Builder builder = device.createCaptureRequest(
-                    CameraDevice.TEMPLATE_STILL_CAPTURE);
-            builder.addTarget(jpegReader.getSurface());
-            if (rawReader != null) {
+            CaptureRequest.Builder builder = device.createCaptureRequest(snapshot
+                    ? CameraDevice.TEMPLATE_VIDEO_SNAPSHOT : CameraDevice.TEMPLATE_STILL_CAPTURE);
+            builder.addTarget(target.getSurface());
+            if (!snapshot && rawReader != null) {
                 builder.addTarget(rawReader.getSurface());
             }
             applyCommon(builder);
-            builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,
-                    CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE);
+            builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT, snapshot
+                    ? CameraMetadata.CONTROL_CAPTURE_INTENT_VIDEO_SNAPSHOT
+                    : CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE);
             builder.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation());
             builder.set(CaptureRequest.JPEG_QUALITY, (byte) JPEG_QUALITY);
             session.capture(builder.build(), new CaptureCallbackAdapter() {
@@ -1125,7 +1148,7 @@ public final class CameraEngine {
                 @Override
                 public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest request,
                                                TotalCaptureResult result) {
-                    if (rawReader == null) {
+                    if (snapshot || rawReader == null) {
                         return;
                     }
                     Long timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP);
@@ -1371,6 +1394,10 @@ public final class CameraEngine {
         if (jpegReader != null) {
             jpegReader.close();
             jpegReader = null;
+        }
+        if (snapshotReader != null) {
+            snapshotReader.close();
+            snapshotReader = null;
         }
         if (device != null) {
             device.close();
