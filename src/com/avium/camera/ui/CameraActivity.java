@@ -32,6 +32,7 @@ import com.avium.camera.camera.CameraCatalog;
 import com.avium.camera.camera.CameraEngine;
 import com.avium.camera.camera.CameraMode;
 import com.avium.camera.camera.HdrSetting;
+import com.avium.camera.camera.PhotoFilter;
 import com.avium.camera.camera.PhotoSaver;
 import com.avium.camera.camera.ProSettings;
 import com.avium.camera.camera.VideoRecorder;
@@ -100,6 +101,11 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     private TextView videoStabilize;
     private ObjectAnimator dotPulse;
     private TextView hdrToggle;
+    private View photoOptions;
+    private TextView filterToggle;
+    private TextView watermarkToggle;
+    private PhotoFilter photoFilter = PhotoFilter.NONE;
+    private boolean watermarkOn;
     private HdrSetting hdrSetting = HdrSetting.OFF;
     private boolean recordingActive;
     private boolean recordingPaused;
@@ -173,6 +179,9 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         pauseButton = findViewById(R.id.pause_button);
         snapshotButton = findViewById(R.id.snapshot_button);
         videoOptions = findViewById(R.id.video_options);
+        photoOptions = findViewById(R.id.photo_options);
+        filterToggle = findViewById(R.id.filter_toggle);
+        watermarkToggle = findViewById(R.id.watermark_toggle);
         videoQuality = findViewById(R.id.video_quality);
         videoFps = findViewById(R.id.video_fps);
         videoAudio = findViewById(R.id.video_audio);
@@ -375,6 +384,16 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
             updateVideoOptions();
         });
         updateVideoOptions();
+
+        filterToggle.setOnClickListener(v -> {
+            photoFilter = photoFilter.next();
+            updatePhotoOptions();
+        });
+        watermarkToggle.setOnClickListener(v -> {
+            watermarkOn = !watermarkOn;
+            updatePhotoOptions();
+        });
+        updatePhotoOptions();
 
         flashButton.setOnClickListener(v -> {
             flashOn = !flashOn;
@@ -603,6 +622,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         boolean video = mode == CameraMode.VIDEO;
         shutter.setVideoMode(video);
         videoOptions.setVisibility(video && !recordingActive ? View.VISIBLE : View.GONE);
+        photoOptions.setVisibility(!video && !recordingActive ? View.VISIBLE : View.GONE);
         boolean hdrAvailable = mode == CameraMode.PHOTO && currentLens != null
                 && currentLens.supportsHdrScene && !recordingActive;
         hdrToggle.setVisibility(hdrAvailable ? View.VISIBLE : View.GONE);
@@ -611,6 +631,14 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
             engine.setHdr(hdrSetting);
         }
         updateHdrToggle();
+    }
+
+    /** Filter and watermark apply to saved photos, so they are offered in every non-video mode. */
+    private void updatePhotoOptions() {
+        filterToggle.setText(photoFilter.labelRes);
+        styleOption(filterToggle, photoFilter != PhotoFilter.NONE);
+        styleOption(watermarkToggle, watermarkOn);
+        engine.setPhotoEffects(photoFilter, watermarkOn);
     }
 
     private void updateHdrToggle() {

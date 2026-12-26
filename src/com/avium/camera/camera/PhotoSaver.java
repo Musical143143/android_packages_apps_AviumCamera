@@ -65,6 +65,20 @@ public final class PhotoSaver {
     }
 
     /**
+     * Saves a JPEG after applying the photo filter, watermark and orientation. The processing runs
+     * on the save thread, so the camera thread is not held while the image is decoded.
+     */
+    public void saveProcessed(final byte[] jpeg, final PhotoPostProcessor.Options options,
+                              final Callback callback) {
+        saveWith(MIME_JPEG, ".jpg", new StreamWriter() {
+            @Override
+            public void write(OutputStream out) throws IOException {
+                out.write(PhotoPostProcessor.process(jpeg, options));
+            }
+        }, callback);
+    }
+
+    /**
      * Saves a file of any image type. {@code writer} runs on the save thread and must be
      * safe to run off the caller's thread. The callback runs on that thread too.
      */

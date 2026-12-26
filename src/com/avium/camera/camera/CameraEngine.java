@@ -136,6 +136,10 @@ public final class CameraEngine {
     private boolean recordingStarted;
     private Range<Integer> recordFpsRange;
     private int recordStabilization = CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF;
+    /** Colour look and watermark for saved JPEG photos. Read on the background thread. */
+    private PhotoFilter photoFilter = PhotoFilter.NONE;
+    private boolean watermarkOn;
+
     /** A recorder waiting for its session's onClosed before it is finalized. */
     private VideoRecorder pendingRecorderStop;
     private static final long SESSION_CLOSE_TIMEOUT_MS = 1500;
@@ -466,6 +470,17 @@ public final class CameraEngine {
                 if (recording != null && recordingStarted) {
                     recording.resume();
                 }
+            }
+        });
+    }
+
+    /** Sets the colour look and watermark for photos saved from now on. */
+    public void setPhotoEffects(final PhotoFilter filter, final boolean watermark) {
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                photoFilter = filter;
+                watermarkOn = watermark;
             }
         });
     }
@@ -1227,7 +1242,9 @@ public final class CameraEngine {
                         ByteBuffer buffer = image.getPlanes()[0].getBuffer();
                         byte[] bytes = new byte[buffer.remaining()];
                         buffer.get(bytes);
-                        photoSaver.save(bytes, new PhotoSaver.Callback() {
+                        PhotoPostProcessor.Options options = new PhotoPostProcessor.Options(
+                                photoFilter, watermarkOn, jpegOrientation());
+                        photoSaver.saveProcessed(bytes, options, new PhotoSaver.Callback() {
                             @Override
                             public void onSaved(final Uri uri) {
                                 ui.post(new Runnable() {

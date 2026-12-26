@@ -217,6 +217,38 @@
             android:layout_marginBottom="12dp" />
 
         <LinearLayout
+            android:id="@+id/photo_options"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="14dp"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/filter_toggle"
+                android:layout_width="wrap_content"
+                android:layout_height="@dimen/side_button_size"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/glass_pill"
+                android:gravity="center"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="@dimen/label_size" />
+
+            <TextView
+                android:id="@+id/watermark_toggle"
+                android:layout_width="wrap_content"
+                android:layout_height="@dimen/side_button_size"
+                android:background="@drawable/glass_pill"
+                android:gravity="center"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:text="@string/watermark_label"
+                android:textSize="@dimen/label_size" />
+        </LinearLayout>
+
+        <LinearLayout
             android:id="@+id/video_options"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
