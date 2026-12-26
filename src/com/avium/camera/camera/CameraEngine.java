@@ -85,6 +85,9 @@ public final class CameraEngine {
         /** Whether the current lens can capture RAW_SENSOR (DNG). Reported after each session configures. */
         void onRawCapability(boolean supported);
 
+        /** Manual-control ranges and support for the current lens. Reported after each session configures. */
+        void onProCapabilities(ProSettings.Capabilities capabilities);
+
         void onCameraError(int messageRes, boolean fatal);
     }
 
@@ -117,6 +120,7 @@ public final class CameraEngine {
     private boolean rawEnabled;
     /** Current display rotation in degrees (0, 90, 180, 270). Read on the background thread. */
     private int displayRotation;
+    private final ProSettings pro = new ProSettings();
     private final Map<Long, Image> pendingRawImages = new LinkedHashMap<>();
     private final Map<Long, TotalCaptureResult> pendingResults = new LinkedHashMap<>();
 
@@ -211,6 +215,7 @@ public final class CameraEngine {
                     return;
                 }
                 lens = target;
+                pro.reset();
                 zoom = clampZoom(target.zoomRatio, target);
                 closeCamera();
                 started = true;
@@ -280,6 +285,69 @@ public final class CameraEngine {
             @Override
             public void run() {
                 displayRotation = degrees;
+            }
+        });
+    }
+
+    /** Sets manual ISO and shutter, or null for both to return to auto exposure. */
+    public void setManualExposure(final Integer iso, final Long shutterNs) {
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                pro.setExposure(iso, shutterNs);
+                applyRepeating();
+            }
+        });
+    }
+
+    /** Sets a manual focus distance in dioptres, or null to return to autofocus. */
+    public void setManualFocus(final Float diopters) {
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                pro.setFocusDiopters(diopters);
+                applyRepeating();
+            }
+        });
+    }
+
+    /** Sets a white-balance mode such as CONTROL_AWB_MODE_DAYLIGHT. Modes the lens lacks are ignored. */
+    public void setWhiteBalance(final int awbMode) {
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                pro.setWhiteBalance(awbMode);
+                applyRepeating();
+            }
+        });
+    }
+
+    public void setAeLock(final boolean locked) {
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                pro.setAeLock(locked);
+                applyRepeating();
+            }
+        });
+    }
+
+    public void setAwbLock(final boolean locked) {
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                pro.setAwbLock(locked);
+                applyRepeating();
+            }
+        });
+    }
+
+    public void setAfLock(final boolean locked) {
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                pro.setAfLock(locked);
+                applyRepeating();
             }
         });
     }
@@ -494,6 +562,15 @@ public final class CameraEngine {
                     }
                     session = configured;
                     applyRepeating();
+                    final ProSettings.Capabilities proCaps = ProSettings.describe(characteristics);
+                    ui.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (listener != null) {
+                                listener.onProCapabilities(proCaps);
+                            }
+                        }
+                    });
                     final boolean rawSupported = characteristics != null
                             && supportsRaw(characteristics);
                     ui.post(new Runnable() {
@@ -532,7 +609,13 @@ public final class CameraEngine {
                     CameraDevice.TEMPLATE_PREVIEW);
             builder.addTarget(previewSurface);
             applyCommon(builder);
-            session.setRepeatingRequest(builder.build(), new CaptureCallbackAdapter(), bg);
+            session.setRepeatingRequest(builder.build(), new CaptureCallbackAdapter() {
+                @Override
+                public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest request,
+                                               TotalCaptureResult result) {
+                    pro.recordFocusDistance(result.get(CaptureResult.LENS_FOCUS_DISTANCE));
+                }
+            }, bg);
         } catch (CameraAccessException | IllegalStateException e) {
             Log.w(TAG, "setRepeatingRequest failed: " + e.getMessage());
         }
@@ -541,7 +624,8 @@ public final class CameraEngine {
     /** Settings shared by preview and still requests. */
     private void applyCommon(CaptureRequest.Builder builder) {
         int[] available = characteristics.get(CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES);
-        if (mode.sceneMode != CameraMetadata.CONTROL_SCENE_MODE_DISABLED
+        // Scene modes ignore manual sensor and focus settings, so Pro settings turn them off.
+        if (!pro.overridesSceneMode() && mode.sceneMode != CameraMetadata.CONTROL_SCENE_MODE_DISABLED
                 && containsInt(available, mode.sceneMode)) {
             builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_USE_SCENE_MODE);
             builder.set(CaptureRequest.CONTROL_SCENE_MODE, mode.sceneMode);
@@ -575,6 +659,9 @@ public final class CameraEngine {
             builder.set(CaptureRequest.CONTROL_AF_REGIONS, focusRegions);
             builder.set(CaptureRequest.CONTROL_AE_REGIONS, focusRegions);
         }
+
+        // Last, so manual values override the automatic defaults above.
+        pro.apply(builder, characteristics);
     }
 
     private void setZoomInternal(float requested) {

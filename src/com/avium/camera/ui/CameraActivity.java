@@ -29,6 +29,7 @@ import com.avium.camera.camera.CameraCatalog;
 import com.avium.camera.camera.CameraEngine;
 import com.avium.camera.camera.CameraMode;
 import com.avium.camera.camera.PhotoSaver;
+import com.avium.camera.camera.ProSettings;
 import com.avium.camera.ui.glass.ExposureSliderView;
 import com.avium.camera.ui.glass.FocusRingView;
 import com.avium.camera.ui.glass.GlassSegmentedControl;
@@ -81,6 +82,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     private boolean frontActive;
     private boolean flashOn;
     private boolean rawOn;
+    private ProSettings.Capabilities proCapabilities;
     private CameraMode mode = CameraMode.PHOTO;
     private float zoom = 1f;
     private boolean visible;
@@ -472,6 +474,15 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     private void updateRawToggle() {
         rawToggle.setTextColor(getColor(rawOn ? R.color.accent : R.color.label_secondary));
         rawToggle.setSelected(rawOn);
+    }
+
+    /**
+     * Stores the current lens's Pro ranges. The Pro panel reads them to enable only the controls
+     * the lens supports; until that panel exists, nothing reads this value.
+     */
+    @Override
+    public void onProCapabilities(ProSettings.Capabilities capabilities) {
+        proCapabilities = capabilities;
     }
 
     @Override
