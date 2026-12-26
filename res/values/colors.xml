@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Glass surfaces: translucent tints layered over the live preview. -->
+    <color name="glass_fill">#38FFFFFF</color>
+    <color name="glass_fill_strong">#66000000</color>
+    <color name="glass_edge_top">#66FFFFFF</color>
+    <color name="glass_edge_bottom">#14FFFFFF</color>
+    <color name="glass_sheen">#1FFFFFFF</color>
+
+    <!-- Labels and icons. -->
+    <color name="label_primary">#FFFFFFFF</color>
+    <color name="label_secondary">#99FFFFFF</color>
+    <color name="accent">#FFFFD60A</color>
+    <color name="accent_locked">#FF30D158</color>
+    <color name="record">#FFFF453A</color>
+    <color name="shutter_ring">#FFFFFFFF</color>
+    <color name="shutter_fill">#FFFFFFFF</color>
+    <color name="scrim_top">#66000000</color>
+    <color name="scrim_bottom">#88000000</color>
+</resources>

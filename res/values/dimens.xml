@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="glass_radius">22dp</dimen>
+    <dimen name="glass_radius_pill">999dp</dimen>
+    <dimen name="glass_edge_width">1dp</dimen>
+    <dimen name="top_bar_height">56dp</dimen>
+    <dimen name="bottom_panel_height">190dp</dimen>
+    <dimen name="shutter_size">78dp</dimen>
+    <dimen name="shutter_ring_width">4dp</dimen>
+    <dimen name="side_button_size">52dp</dimen>
+    <dimen name="thumbnail_size">48dp</dimen>
+    <dimen name="segment_height">40dp</dimen>
+    <dimen name="focus_ring_size">88dp</dimen>
+    <dimen name="edge_margin">20dp</dimen>
+    <dimen name="label_size">13sp</dimen>
+    <dimen name="label_size_selected">14sp</dimen>
+</resources>

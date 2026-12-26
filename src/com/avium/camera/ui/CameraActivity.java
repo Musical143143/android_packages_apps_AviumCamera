@@ -1,0 +1,490 @@
+package com.avium.camera.ui;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Insets;
+import android.graphics.SurfaceTexture;
+import android.hardware.camera2.CameraManager;
+import android.net.Uri;
+import android.os.Bundle;
+import android.util.Size;
+import android.view.GestureDetector;
+import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
+import android.view.TextureView;
+import android.view.View;
+import android.view.ViewOutlineProvider;
+import android.view.WindowInsets;
+import android.widget.ImageButton;
+import android.widget.ImageView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import com.avium.camera.R;
+import com.avium.camera.camera.CameraCatalog;
+import com.avium.camera.camera.CameraEngine;
+import com.avium.camera.camera.CameraMode;
+import com.avium.camera.camera.PhotoSaver;
+import com.avium.camera.ui.glass.ExposureSliderView;
+import com.avium.camera.ui.glass.FocusRingView;
+import com.avium.camera.ui.glass.GlassSegmentedControl;
+import com.avium.camera.ui.glass.ShutterButton;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Main camera screen. Owns the UI and forwards user intent to {@link CameraEngine}.
+ *
+ * Camera discovery runs off the main thread and the preview starts as soon as the preview
+ * surface and the camera are both ready. The camera is released in onStop so other apps can use it.
+ */
+public final class CameraActivity extends Activity implements CameraEngine.Listener {
+
+    private static final int REQUEST_PERMISSIONS = 42;
+    private static final long STATUS_HOLD_MS = 2500L;
+
+    private CameraPreviewView preview;
+    private FocusRingView focusRing;
+    private TextView status;
+    private ImageButton flashButton;
+    private ImageButton switchButton;
+    private ExposureSliderView exposureSlider;
+    private GlassSegmentedControl lensSelector;
+    private GlassSegmentedControl modeSelector;
+    private ImageView galleryThumbnail;
+    private ShutterButton shutter;
+    private View topBar;
+    private View controls;
+
+    private CameraManager cameraManager;
+    private PhotoSaver photoSaver;
+    private CameraEngine engine;
+    private ExecutorService background;
+    private ScaleGestureDetector scaleDetector;
+    private GestureDetector tapDetector;
+
+    private CameraCatalog.Catalog catalog;
+    private final List<CameraCatalog.Lens> lensChips = new ArrayList<>();
+    private final List<CameraMode> modes = new ArrayList<>();
+    private CameraCatalog.Lens currentLens;
+    private CameraCatalog.Lens lastBackLens;
+    private Uri lastPhotoUri;
+    private boolean frontActive;
+    private boolean flashOn;
+    private CameraMode mode = CameraMode.PHOTO;
+    private float zoom = 1f;
+    private boolean visible;
+
+    private final Runnable clearStatus = new Runnable() {
+        @Override
+        public void run() {
+            status.setVisibility(View.GONE);
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_camera);
+
+        preview = findViewById(R.id.preview);
+        focusRing = findViewById(R.id.focus_ring);
+        status = findViewById(R.id.camera_status);
+        flashButton = findViewById(R.id.flash_button);
+        switchButton = findViewById(R.id.switch_camera);
+        exposureSlider = findViewById(R.id.exposure_slider);
+        lensSelector = findViewById(R.id.lens_selector);
+        modeSelector = findViewById(R.id.mode_selector);
+        galleryThumbnail = findViewById(R.id.gallery_thumbnail);
+        shutter = findViewById(R.id.shutter);
+        topBar = findViewById(R.id.top_bar);
+        controls = findViewById(R.id.controls);
+
+        cameraManager = getSystemService(CameraManager.class);
+        photoSaver = new PhotoSaver(getContentResolver());
+        engine = new CameraEngine(this, cameraManager, photoSaver);
+        engine.setListener(this);
+        background = Executors.newSingleThreadExecutor();
+
+        setupWindowInsets();
+        setupPreview();
+        setupControls();
+
+        if (hasCameraPermission()) {
+            discoverCameras();
+        } else {
+            requestPermissions(new String[] {Manifest.permission.CAMERA}, REQUEST_PERMISSIONS);
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        visible = true;
+        maybeStartCamera();
+    }
+
+    @Override
+    protected void onStop() {
+        visible = false;
+        engine.stop();
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        engine.release();
+        photoSaver.shutdown();
+        background.shutdownNow();
+        super.onDestroy();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQUEST_PERMISSIONS) {
+            return;
+        }
+        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            discoverCameras();
+        } else {
+            showStatus(getString(R.string.permission_rationale), true);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Setup.
+    // ------------------------------------------------------------------
+
+    private boolean hasCameraPermission() {
+        return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Keeps the top bar and controls clear of the status bar, notch and gesture bar. */
+    private void setupWindowInsets() {
+        final View root = findViewById(R.id.root);
+        final int edge = getResources().getDimensionPixelSize(R.dimen.edge_margin);
+        final int baseTop = (int) (12 * getResources().getDisplayMetrics().density);
+        final int baseBottom = (int) (24 * getResources().getDisplayMetrics().density);
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            Insets bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            topBar.setPadding(edge, baseTop + bars.top, edge, 0);
+            controls.setPadding(edge, 0, edge, baseBottom + bars.bottom);
+            return insets;
+        });
+    }
+
+    private void setupPreview() {
+        preview.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override
+            public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
+                engine.attachPreview(surface);
+            }
+
+            @Override
+            public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
+            }
+
+            @Override
+            public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+                engine.detachPreview();
+                return true;
+            }
+
+            @Override
+            public void onSurfaceTextureUpdated(SurfaceTexture surface) {
+            }
+        });
+
+        scaleDetector = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            @Override
+            public boolean onScale(ScaleGestureDetector detector) {
+                float requested = zoom * detector.getScaleFactor();
+                engine.setZoom(requested);
+                return true;
+            }
+        });
+
+        tapDetector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override
+            public boolean onDown(MotionEvent e) {
+                return true;
+            }
+
+            @Override
+            public boolean onSingleTapUp(MotionEvent e) {
+                float[] n = preview.viewToBufferNormalized(e.getX(), e.getY());
+                if (n == null) {
+                    return true;
+                }
+                focusRing.show(e.getX(), e.getY(), false);
+                engine.focusAt(n[0], n[1]);
+                return true;
+            }
+        });
+
+        preview.setOnTouchListener((v, event) -> {
+            scaleDetector.onTouchEvent(event);
+            tapDetector.onTouchEvent(event);
+            return true;
+        });
+    }
+
+    private void setupControls() {
+        shutter.setOnShutterListener(() -> engine.capturePhoto());
+
+        flashButton.setOnClickListener(v -> {
+            flashOn = !flashOn;
+            engine.setFlash(flashOn);
+            updateFlashIcon();
+        });
+
+        switchButton.setOnClickListener(v -> toggleFrontBack());
+
+        galleryThumbnail.setOnClickListener(v -> openLastPhoto());
+        galleryThumbnail.setClipToOutline(true);
+        galleryThumbnail.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+
+        exposureSlider.setOnExposureListener(index -> engine.setExposureIndex(index));
+
+        lensSelector.setOnSegmentSelectedListener(index -> {
+            if (index >= 0 && index < lensChips.size()) {
+                selectLens(lensChips.get(index));
+            }
+        });
+
+        modeSelector.setOnSegmentSelectedListener(index -> {
+            if (index >= 0 && index < modes.size()) {
+                mode = modes.get(index);
+                engine.setMode(mode);
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // Camera discovery and lens/mode selection.
+    // ------------------------------------------------------------------
+
+    private void discoverCameras() {
+        background.execute(() -> {
+            CameraCatalog.Catalog found = CameraCatalog.discover(cameraManager);
+            runOnUiThread(() -> onCatalogReady(found));
+        });
+    }
+
+    private void onCatalogReady(CameraCatalog.Catalog found) {
+        catalog = found;
+        if (catalog.isEmpty()) {
+            showStatus(getString(R.string.camera_unavailable), true);
+            return;
+        }
+        lensChips.clear();
+        List<String> labels = new ArrayList<>();
+        for (CameraCatalog.Lens lens : catalog.backLenses) {
+            lensChips.add(lens);
+            labels.add(lens.label());
+        }
+        lensSelector.setItems(labels);
+
+        currentLens = catalog.mainLens != null ? catalog.mainLens
+                : (catalog.backLenses.isEmpty() ? catalog.frontLens : catalog.backLenses.get(0));
+        lastBackLens = currentLens;
+        frontActive = currentLens != null && currentLens.front;
+        applyLensToControls(currentLens);
+        maybeStartCamera();
+    }
+
+    private void maybeStartCamera() {
+        if (visible && catalog != null && currentLens != null && hasCameraPermission()) {
+            engine.start(currentLens);
+        }
+    }
+
+    /** Switches the active lens and refreshes every control that depends on it. */
+    private void selectLens(CameraCatalog.Lens lens) {
+        if (lens == null || lens == currentLens) {
+            return;
+        }
+        performHapticTick();
+        currentLens = lens;
+        lastBackLens = lens;
+        frontActive = false;
+        zoom = lens.zoomRatio;
+        engine.switchLens(lens);
+        applyLensToControls(lens);
+        int index = lensChips.indexOf(lens);
+        lensSelector.setSelectedIndex(index, true);
+    }
+
+    private void toggleFrontBack() {
+        if (catalog == null) {
+            return;
+        }
+        if (frontActive) {
+            CameraCatalog.Lens back = lastBackLens != null ? lastBackLens
+                    : (catalog.mainLens != null ? catalog.mainLens : null);
+            if (back != null) {
+                frontActive = false;
+                currentLens = back;
+                zoom = back.zoomRatio;
+                engine.switchLens(back);
+                applyLensToControls(back);
+            }
+        } else if (catalog.frontLens != null) {
+            frontActive = true;
+            currentLens = catalog.frontLens;
+            zoom = 1f;
+            engine.switchLens(catalog.frontLens);
+            applyLensToControls(catalog.frontLens);
+        }
+        performHapticTick();
+    }
+
+    private void applyLensToControls(CameraCatalog.Lens lens) {
+        if (lens == null) {
+            return;
+        }
+        boolean showLenses = !frontActive && !lensChips.isEmpty();
+        lensSelector.setVisibility(showLenses ? View.VISIBLE : View.GONE);
+        if (showLenses) {
+            lensSelector.setSelectedIndex(lensChips.indexOf(lastBackLens != null ? lastBackLens : lens), false);
+        }
+
+        flashButton.setVisibility(lens.hasFlash ? View.VISIBLE : View.GONE);
+        if (!lens.hasFlash && flashOn) {
+            flashOn = false;
+        }
+        updateFlashIcon();
+
+        exposureSlider.setRange(lens.evMin, lens.evMax, lens.evStep);
+        exposureSlider.setVisibility(exposureSlider.hasRange() ? View.VISIBLE : View.GONE);
+        exposureSlider.setIndex(0);
+        engine.setExposureIndex(0);
+
+        rebuildModes(lens);
+    }
+
+    /** Offers only the modes the current lens can run. */
+    private void rebuildModes(CameraCatalog.Lens lens) {
+        modes.clear();
+        List<String> labels = new ArrayList<>();
+        for (CameraMode m : CameraMode.values()) {
+            if (m.isSupportedBy(lens)) {
+                modes.add(m);
+                labels.add(getString(m.labelRes));
+            }
+        }
+        if (!modes.contains(mode)) {
+            mode = CameraMode.PHOTO;
+            engine.setMode(mode);
+        }
+        modeSelector.setItems(labels);
+        modeSelector.setSelectedIndex(modes.indexOf(mode), false);
+        modeSelector.setVisibility(modes.size() > 1 ? View.VISIBLE : View.GONE);
+    }
+
+    private void updateFlashIcon() {
+        flashButton.setImageResource(flashOn ? R.drawable.ic_flash : R.drawable.ic_flash_off);
+        flashButton.setContentDescription(getString(flashOn ? R.string.flash_on : R.string.flash_off));
+    }
+
+    // ------------------------------------------------------------------
+    // Engine callbacks (main thread).
+    // ------------------------------------------------------------------
+
+    @Override
+    public void onPreviewReady(CameraCatalog.Lens lens) {
+        status.setVisibility(View.GONE);
+    }
+
+    @Override
+    public void onPreviewBufferChanged(int width, int height, int sensorOrientation, boolean front) {
+        preview.setBufferInfo(width, height, sensorOrientation, front);
+    }
+
+    @Override
+    public void onZoomChanged(float applied) {
+        zoom = applied;
+        if (frontActive || lensChips.isEmpty()) {
+            return;
+        }
+        int nearest = -1;
+        float bestDelta = Float.MAX_VALUE;
+        for (int i = 0; i < lensChips.size(); i++) {
+            float delta = Math.abs(lensChips.get(i).zoomRatio - applied);
+            if (delta < bestDelta) {
+                bestDelta = delta;
+                nearest = i;
+            }
+        }
+        // Only highlight a chip when the zoom is close to one of the physical lenses.
+        if (nearest >= 0 && bestDelta < 0.05f && nearest != lensSelector.getSelectedIndex()) {
+            lensSelector.setSelectedIndex(nearest, true);
+        }
+    }
+
+    @Override
+    public void onFocusResult(float normX, float normY, boolean locked) {
+        focusRing.setLocked(locked);
+    }
+
+    @Override
+    public void onPhotoSaved(Uri uri) {
+        lastPhotoUri = uri;
+        showStatus(getString(R.string.photo_saved), false);
+        background.execute(() -> {
+            try {
+                Bitmap thumb = getContentResolver().loadThumbnail(uri, new Size(256, 256), null);
+                runOnUiThread(() -> galleryThumbnail.setImageBitmap(thumb));
+            } catch (IOException e) {
+                // The photo is saved; only the preview thumbnail is missing.
+            }
+        });
+    }
+
+    @Override
+    public void onPhotoFailed(Exception cause) {
+        showStatus(getString(R.string.photo_failed), true);
+    }
+
+    @Override
+    public void onCameraError(String message, boolean fatal) {
+        showStatus(fatal ? getString(R.string.camera_error_fatal) : message, fatal);
+    }
+
+    private void showStatus(String message, boolean persistent) {
+        status.removeCallbacks(clearStatus);
+        status.setText(message);
+        status.setVisibility(View.VISIBLE);
+        if (!persistent) {
+            status.postDelayed(clearStatus, STATUS_HOLD_MS);
+        }
+    }
+
+    /** Opens the most recent capture in the system viewer through its MediaStore URI. */
+    private void openLastPhoto() {
+        if (lastPhotoUri == null) {
+            return;
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(lastPhotoUri, "image/jpeg")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, R.string.open_gallery, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void performHapticTick() {
+        lensSelector.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+    }
+}

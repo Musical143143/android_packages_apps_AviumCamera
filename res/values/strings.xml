@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Avium Camera</string>
+    <string name="permission_rationale">Avium Camera needs camera access to take photos.</string>
+    <string name="camera_unavailable">No camera is available on this device.</string>
+    <string name="camera_error_fatal">The camera could not be opened.</string>
+    <string name="photo_saved">Photo saved</string>
+    <string name="photo_failed">Could not save photo</string>
+    <string name="mode_photo">Photo</string>
+    <string name="mode_night">Night</string>
+    <string name="mode_hdr">HDR</string>
+    <string name="flash_on">Flash on</string>
+    <string name="flash_off">Flash off</string>
+    <string name="open_gallery">Open gallery</string>
+    <string name="switch_camera">Switch camera</string>
+    <string name="shutter">Take photo</string>
+    <string name="exposure">Exposure compensation</string>
+</resources>

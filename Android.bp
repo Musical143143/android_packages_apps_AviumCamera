@@ -1,0 +1,22 @@
+// AviumCamera - OEM-style camera application.
+//
+// Built as part of the AOSP tree (packages/apps/AviumCamera) with Soong.
+// Platform-signed privileged system app. Uses framework APIs only
+// (no AndroidX / third-party libraries) to keep the AOSP footprint small.
+
+android_app {
+    name: "AviumCamera",
+
+    srcs: ["src/**/*.java"],
+    resource_dirs: ["res"],
+    manifest: "AndroidManifest.xml",
+
+    platform_apis: true,
+    certificate: "platform",
+    privileged: true,
+
+    // Camera2 (CONTROL_ZOOM_RATIO, logical multi-camera, getPhysicalCameraIds),
+    // RenderEffect and MediaStore.IS_PENDING / loadThumbnail set the floor.
+    min_sdk_version: "31",
+    target_sdk_version: "current",
+}
