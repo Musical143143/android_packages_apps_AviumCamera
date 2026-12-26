@@ -1243,7 +1243,8 @@ public final class CameraEngine {
                         byte[] bytes = new byte[buffer.remaining()];
                         buffer.get(bytes);
                         PhotoPostProcessor.Options options = new PhotoPostProcessor.Options(
-                                photoFilter, watermarkOn, jpegOrientation());
+                                photoFilter, watermarkOn, jpegOrientation(),
+                                mode == CameraMode.DOCUMENT);
                         photoSaver.saveProcessed(bytes, options, new PhotoSaver.Callback() {
                             @Override
                             public void onSaved(final Uri uri) {

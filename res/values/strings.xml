@@ -52,6 +52,7 @@
     <string name="filter_vivid">Vivid</string>
     <string name="watermark_label">Watermark</string>
     <string name="mode_burst">Burst</string>
+    <string name="mode_document">Document</string>
     <string name="mode_macro">Macro</string>
     <string name="hdr_off">HDR off</string>
     <string name="hdr_auto">HDR auto</string>

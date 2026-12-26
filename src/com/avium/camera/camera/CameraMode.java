@@ -26,6 +26,9 @@ public enum CameraMode {
     /** Macro: close focusing with the platform macro AF mode. Only on lenses that offer it. */
     MACRO(R.string.mode_macro, CameraMetadata.CONTROL_SCENE_MODE_DISABLED),
 
+    /** Document: photo whose page is found, flattened and shown as a scan. */
+    DOCUMENT(R.string.mode_document, CameraMetadata.CONTROL_SCENE_MODE_DISABLED),
+
     /**
      * Video. The shutter records instead of capturing a still. No scene mode: scene modes
      * are not defined for recording sessions.
@@ -50,6 +53,7 @@ public enum CameraMode {
                 return lens != null && lens.supportsMacro;
             case PHOTO:
             case BURST:
+            case DOCUMENT:
             case VIDEO:
             default:
                 return true;

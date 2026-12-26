@@ -15,32 +15,38 @@ import java.util.Date;
 import java.util.Locale;
 
 /**
- * Applies a colour filter and an optional watermark to an encoded JPEG.
+ * Applies document flattening, a colour filter and an optional watermark to an encoded JPEG.
  *
- * The camera JPEG keeps its orientation in EXIF, and re-encoding drops EXIF. So the pixels are
- * rotated here by the same angle, and the output is upright without an orientation tag. If the
- * bitmap cannot be allocated, the original bytes are returned unchanged: a low-memory device
- * loses the effect, not the photo.
+ * Order: upright, then document flattening (if asked and a page is found), then filter, then
+ * watermark. The camera JPEG keeps its orientation in EXIF and re-encoding drops EXIF, so the
+ * pixels are rotated here and the output is upright without an orientation tag. If a bitmap
+ * cannot be allocated, the original bytes are returned: a low-memory device loses the effect,
+ * not the photo.
  */
 final class PhotoPostProcessor {
 
     private static final String TAG = "AviumPost";
     private static final int JPEG_QUALITY = 95;
+    /** Longest side of a flattened document. Keeps memory bounded on 12 MP frames. */
+    private static final int MAX_SCAN_SIDE = 2400;
 
     static final class Options {
         final PhotoFilter filter;
         final boolean watermark;
         /** Clockwise degrees to make the pixels upright: 0, 90, 180 or 270. */
         final int rotation;
+        /** Flatten the page into a scan when one is found. */
+        final boolean documentScan;
 
-        Options(PhotoFilter filter, boolean watermark, int rotation) {
+        Options(PhotoFilter filter, boolean watermark, int rotation, boolean documentScan) {
             this.filter = filter;
             this.watermark = watermark;
             this.rotation = rotation;
+            this.documentScan = documentScan;
         }
 
         boolean isIdentity() {
-            return filter == PhotoFilter.NONE && !watermark && rotation == 0;
+            return filter == PhotoFilter.NONE && !watermark && rotation == 0 && !documentScan;
         }
     }
 
@@ -52,23 +58,30 @@ final class PhotoPostProcessor {
             return jpeg;
         }
         Bitmap source = null;
-        Bitmap upright = null;
+        Bitmap oriented = null;
+        Bitmap flattened = null;
         Bitmap output = null;
         try {
             source = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
             if (source == null) {
                 return jpeg;
             }
-            upright = rotate(source, options.rotation);
-            output = Bitmap.createBitmap(upright.getWidth(), upright.getHeight(),
-                    Bitmap.Config.ARGB_8888);
+            oriented = rotate(source, options.rotation);
+            Bitmap base = oriented;
+            if (options.documentScan) {
+                flattened = flatten(oriented);
+                if (flattened != null) {
+                    base = flattened;
+                }
+            }
+            output = Bitmap.createBitmap(base.getWidth(), base.getHeight(), Bitmap.Config.ARGB_8888);
             Canvas canvas = new Canvas(output);
             Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
             ColorMatrix matrix = options.filter.matrix();
             if (matrix != null) {
                 paint.setColorFilter(new ColorMatrixColorFilter(matrix));
             }
-            canvas.drawBitmap(upright, 0, 0, paint);
+            canvas.drawBitmap(base, 0, 0, paint);
             if (options.watermark) {
                 drawWatermark(canvas, output.getWidth(), output.getHeight());
             }
@@ -79,16 +92,51 @@ final class PhotoPostProcessor {
             Log.w(TAG, "Not enough memory to process the photo; saving it unchanged");
             return jpeg;
         } finally {
-            if (source != null) {
-                source.recycle();
+            recycle(output);
+            recycle(flattened);
+            if (oriented != source) {
+                recycle(oriented);
             }
-            if (upright != null && upright != source) {
-                upright.recycle();
-            }
-            if (output != null) {
-                output.recycle();
+            recycle(source);
+        }
+    }
+
+    /**
+     * Finds the page and returns it flattened as a grayscale bitmap, or null when no page is
+     * found. The detection and warp run on luma, read one row at a time to keep memory low.
+     */
+    private static Bitmap flatten(Bitmap oriented) {
+        int w = oriented.getWidth();
+        int h = oriented.getHeight();
+        byte[] luma = toLuma(oriented, w, h);
+        float[] corners = DocumentScanner.detect(luma, w, h);
+        if (corners == null) {
+            return null;
+        }
+        int[] size = DocumentScanner.outputSize(corners, MAX_SCAN_SIDE);
+        byte[] gray = DocumentScanner.warp(luma, w, h, corners, size[0], size[1]);
+        int[] argb = new int[gray.length];
+        for (int i = 0; i < gray.length; i++) {
+            int g = gray[i] & 0xFF;
+            argb[i] = 0xFF000000 | (g << 16) | (g << 8) | g;
+        }
+        return Bitmap.createBitmap(argb, size[0], size[1], Bitmap.Config.ARGB_8888);
+    }
+
+    private static byte[] toLuma(Bitmap bitmap, int w, int h) {
+        byte[] luma = new byte[w * h];
+        int[] row = new int[w];
+        for (int y = 0; y < h; y++) {
+            bitmap.getPixels(row, 0, w, 0, y, w, 1);
+            for (int x = 0; x < w; x++) {
+                int argb = row[x];
+                int r = (argb >> 16) & 0xFF;
+                int g = (argb >> 8) & 0xFF;
+                int b = argb & 0xFF;
+                luma[y * w + x] = (byte) ((r * 299 + g * 587 + b * 114) / 1000);
             }
         }
+        return luma;
     }
 
     private static Bitmap rotate(Bitmap bitmap, int degrees) {
@@ -98,6 +146,12 @@ final class PhotoPostProcessor {
         Matrix matrix = new Matrix();
         matrix.postRotate(degrees);
         return Bitmap.createBitmap(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), matrix, true);
+    }
+
+    private static void recycle(Bitmap bitmap) {
+        if (bitmap != null && !bitmap.isRecycled()) {
+            bitmap.recycle();
+        }
     }
 
     /** Bottom-right text, sized to the image so it reads the same at any resolution. */
