@@ -958,7 +958,10 @@ public final class CameraEngine {
         }
 
         int[] afModes = characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
-        if (containsInt(afModes, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)) {
+        if (mode == CameraMode.MACRO && lens != null && lens.supportsMacro
+                && containsInt(afModes, CameraMetadata.CONTROL_AF_MODE_MACRO)) {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_MACRO);
+        } else if (containsInt(afModes, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)) {
             builder.set(CaptureRequest.CONTROL_AF_MODE,
                     CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
         } else if (containsInt(afModes, CameraMetadata.CONTROL_AF_MODE_AUTO)) {
@@ -1113,9 +1116,50 @@ public final class CameraEngine {
         });
     }
 
+    /** Stills per press in burst mode. */
+    private static final int BURST_COUNT = 10;
+
+    /**
+     * Submits a burst of identical still requests in one call. Each JPEG is saved by the same
+     * path as a single photo, so the gallery receives every frame.
+     */
+    private void captureBurst() {
+        if (session == null || device == null || jpegReader == null) {
+            postPhotoFailed(new IllegalStateException("Camera is not ready."));
+            return;
+        }
+        try {
+            List<CaptureRequest> requests = new ArrayList<>(BURST_COUNT);
+            for (int i = 0; i < BURST_COUNT; i++) {
+                CaptureRequest.Builder builder = device.createCaptureRequest(
+                        CameraDevice.TEMPLATE_STILL_CAPTURE);
+                builder.addTarget(jpegReader.getSurface());
+                applyCommon(builder);
+                builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,
+                        CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE);
+                builder.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation());
+                builder.set(CaptureRequest.JPEG_QUALITY, (byte) JPEG_QUALITY);
+                requests.add(builder.build());
+            }
+            session.captureBurst(requests, new CaptureCallbackAdapter() {
+                @Override
+                public void onCaptureFailed(CameraCaptureSession s, CaptureRequest request,
+                                            CaptureFailure failure) {
+                    postPhotoFailed(new IllegalStateException("Burst frame failed: " + failure.getReason()));
+                }
+            }, bg);
+        } catch (CameraAccessException | IllegalStateException e) {
+            postPhotoFailed(e);
+        }
+    }
+
     private void captureStill() {
         // While recording, a still is a video snapshot: JPEG at the recording size, no RAW.
         final boolean snapshot = activeRecorder != null;
+        if (!snapshot && mode == CameraMode.BURST) {
+            captureBurst();
+            return;
+        }
         if (snapshot && !recordingStarted) {
             postPhotoFailed(new IllegalStateException("Recording is still starting."));
             return;
@@ -1173,7 +1217,9 @@ public final class CameraEngine {
             new ImageReader.OnImageAvailableListener() {
                 @Override
                 public void onImageAvailable(ImageReader reader) {
-                    Image image = reader.acquireLatestImage();
+                    // acquireNextImage, not acquireLatestImage: a burst delivers frames faster
+                    // than they are saved, and the latest-only read would silently drop frames.
+                    Image image = reader.acquireNextImage();
                     if (image == null) {
                         return;
                     }

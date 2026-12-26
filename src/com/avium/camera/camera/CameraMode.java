@@ -20,6 +20,12 @@ public enum CameraMode {
     /** Night scene mode, using the HAL's long-exposure night pipeline. */
     NIGHT(R.string.mode_night, CameraMetadata.CONTROL_SCENE_MODE_NIGHT),
 
+    /** Burst: each press takes a short series of stills in one Camera2 burst request. */
+    BURST(R.string.mode_burst, CameraMetadata.CONTROL_SCENE_MODE_DISABLED),
+
+    /** Macro: close focusing with the platform macro AF mode. Only on lenses that offer it. */
+    MACRO(R.string.mode_macro, CameraMetadata.CONTROL_SCENE_MODE_DISABLED),
+
     /**
      * Video. The shutter records instead of capturing a still. No scene mode: scene modes
      * are not defined for recording sessions.
@@ -40,7 +46,10 @@ public enum CameraMode {
         switch (this) {
             case NIGHT:
                 return lens != null && lens.supportsNightScene;
+            case MACRO:
+                return lens != null && lens.supportsMacro;
             case PHOTO:
+            case BURST:
             case VIDEO:
             default:
                 return true;

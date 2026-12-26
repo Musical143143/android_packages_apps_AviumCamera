@@ -46,6 +46,8 @@ public final class CameraCatalog {
         public final boolean supportsManualSensor;
         public final boolean supportsNightScene;
         public final boolean supportsHdrScene;
+        /** True when the lens offers the platform macro focus mode (close focusing). */
+        public final boolean supportsMacro;
         /** True when this lens is selected through CONTROL_ZOOM_RATIO on a logical camera. */
         public final boolean viaLogicalZoom;
         /** Exposure compensation index range and step (EV = index * evStep). */
@@ -56,7 +58,7 @@ public final class CameraCatalog {
         Lens(String cameraId, String physicalId, boolean front, float focal35mm,
              float zoomRatio, boolean hasFlash, int sensorOrientation,
              float minZoom, float maxZoom, boolean manualSensor,
-             boolean nightScene, boolean hdrScene, boolean viaLogicalZoom,
+             boolean nightScene, boolean hdrScene, boolean macro, boolean viaLogicalZoom,
              int evMin, int evMax, float evStep) {
             this.cameraId = cameraId;
             this.physicalId = physicalId;
@@ -70,6 +72,7 @@ public final class CameraCatalog {
             this.supportsManualSensor = manualSensor;
             this.supportsNightScene = nightScene;
             this.supportsHdrScene = hdrScene;
+            this.supportsMacro = macro;
             this.viaLogicalZoom = viaLogicalZoom;
             this.evMin = evMin;
             this.evMax = evMax;
@@ -80,7 +83,8 @@ public final class CameraCatalog {
         Lens withZoomRatio(float ratio) {
             return new Lens(cameraId, physicalId, front, focal35mm, ratio, hasFlash,
                     sensorOrientation, minZoom, maxZoom, supportsManualSensor,
-                    supportsNightScene, supportsHdrScene, viaLogicalZoom, evMin, evMax, evStep);
+                    supportsNightScene, supportsHdrScene, supportsMacro, viaLogicalZoom,
+                    evMin, evMax, evStep);
         }
 
         /** Short label such as "0.5×", "1×" or "3×". */
@@ -251,6 +255,8 @@ public final class CameraCatalog {
         int[] scenes = c.get(CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES);
         boolean night = containsInt(scenes, CameraMetadata.CONTROL_SCENE_MODE_NIGHT);
         boolean hdr = containsInt(scenes, CameraMetadata.CONTROL_SCENE_MODE_HDR);
+        boolean macro = containsInt(c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES),
+                CameraMetadata.CONTROL_AF_MODE_MACRO);
 
         int evMin = 0;
         int evMax = 0;
@@ -267,7 +273,7 @@ public final class CameraCatalog {
 
         return new Lens(cameraId, physicalId, front, focal35, 1f, flash,
                 orientation != null ? orientation : 90, minZoom, maxZoom,
-                manual, night, hdr, viaLogical, evMin, evMax, evStep);
+                manual, night, hdr, macro, viaLogical, evMin, evMax, evStep);
     }
 
     /** Returns the first advertised focal length in millimetres, or 0 if none. */
