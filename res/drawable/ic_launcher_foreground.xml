@@ -6,7 +6,7 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Glass barrel: translucent disc with a soft radial sheen. -->
+    <!-- Glass barrel: translucent disc with a soft radial sheen, in system accent tones. -->
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M34,54a20,20 0 1,0 40,0a20,20 0 1,0 -40,0z">
@@ -16,40 +16,40 @@
                 android:centerX="46"
                 android:centerY="44"
                 android:gradientRadius="22"
-                android:startColor="#B9E4FF"
-                android:centerColor="#4AA8F0"
-                android:endColor="#1B4F8F" />
+                android:startColor="@android:color/system_accent1_100"
+                android:centerColor="@android:color/system_accent2_300"
+                android:endColor="@android:color/system_accent1_600" />
         </aapt:attr>
     </path>
 
     <!-- Outer bezel ring. -->
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#E8F3FF"
+        android:strokeColor="@android:color/system_neutral1_50"
         android:strokeWidth="3"
         android:strokeLineCap="round"
         android:pathData="M24,54a30,30 0 1,0 60,0a30,30 0 1,0 -60,0z" />
 
     <!-- Aperture: dark core with a thin inner ring. -->
     <path
-        android:fillColor="#080C16"
+        android:fillColor="@android:color/system_neutral1_900"
         android:pathData="M45,54a9,9 0 1,0 18,0a9,9 0 1,0 -18,0z" />
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#9FD4FF"
+        android:strokeColor="@android:color/system_accent1_200"
         android:strokeWidth="1.5"
         android:pathData="M42,54a12,12 0 1,0 24,0a12,12 0 1,0 -24,0z" />
 
     <!-- Specular highlight on the glass. -->
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#FFFFFF"
+        android:strokeColor="@android:color/system_neutral1_50"
         android:strokeAlpha="0.85"
         android:strokeWidth="2.5"
         android:strokeLineCap="round"
         android:pathData="M37,45a18,18 0 0,1 9,-9" />
     <path
-        android:fillColor="#FFFFFF"
+        android:fillColor="@android:color/system_neutral1_50"
         android:fillAlpha="0.9"
         android:pathData="M44.5,45.5a2.5,2.5 0 1,0 5,0a2.5,2.5 0 1,0 -5,0z" />
 </vector>
