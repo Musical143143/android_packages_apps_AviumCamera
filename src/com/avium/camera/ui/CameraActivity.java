@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Insets;
+import android.graphics.Matrix;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraManager;
 import android.net.Uri;
@@ -21,6 +22,7 @@ import android.view.ViewOutlineProvider;
 import android.view.WindowInsets;
 import android.widget.ImageButton;
 import android.widget.ImageView;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -32,6 +34,10 @@ import com.avium.camera.camera.PhotoSaver;
 import com.avium.camera.camera.ProSettings;
 import com.avium.camera.ui.glass.ExposureSliderView;
 import com.avium.camera.ui.glass.FocusRingView;
+import com.avium.camera.ui.glass.GridOverlayView;
+import com.avium.camera.ui.glass.HistogramView;
+import com.avium.camera.ui.glass.LevelView;
+import com.avium.camera.ui.glass.ZebraOverlayView;
 import com.avium.camera.ui.glass.GlassSegmentedControl;
 import com.avium.camera.ui.glass.ShutterButton;
 
@@ -62,6 +68,16 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     private GlassSegmentedControl modeSelector;
     private ImageView galleryThumbnail;
     private TextView rawToggle;
+    private TextView proToggle;
+    private ScrollView proScroll;
+    private ProPanelView proPanel;
+    private GridOverlayView gridOverlay;
+    private ZebraOverlayView zebraOverlay;
+    private HistogramView histogram;
+    private LevelView levelView;
+    private final Matrix previewTransform = new Matrix();
+    private boolean zebraOn;
+    private boolean histogramOn;
     private ShutterButton shutter;
     private View topBar;
     private View controls;
@@ -109,6 +125,13 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         modeSelector = findViewById(R.id.mode_selector);
         galleryThumbnail = findViewById(R.id.gallery_thumbnail);
         rawToggle = findViewById(R.id.raw_toggle);
+        proToggle = findViewById(R.id.pro_toggle);
+        proScroll = findViewById(R.id.pro_scroll);
+        proPanel = findViewById(R.id.pro_panel);
+        gridOverlay = findViewById(R.id.grid_overlay);
+        zebraOverlay = findViewById(R.id.zebra_overlay);
+        histogram = findViewById(R.id.histogram);
+        levelView = findViewById(R.id.level);
         shutter = findViewById(R.id.shutter);
         topBar = findViewById(R.id.top_bar);
         controls = findViewById(R.id.controls);
@@ -146,6 +169,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         int degrees = display.getRotation() * 90;
         preview.setDisplayRotation(degrees);
         engine.setDisplayRotation(degrees);
+        levelView.setDisplayRotation(degrees);
     }
 
     @Override
@@ -273,6 +297,78 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
 
         switchButton.setOnClickListener(v -> toggleFrontBack());
 
+        proToggle.setOnClickListener(v -> {
+            boolean show = proScroll.getVisibility() != View.VISIBLE;
+            proScroll.setVisibility(show ? View.VISIBLE : View.GONE);
+            proToggle.setTextColor(getColor(show ? R.color.accent : R.color.label_secondary));
+        });
+
+        proPanel.setCallback(new ProPanelView.Callback() {
+            @Override
+            public void onExposureChanged(int iso, long nanoseconds) {
+                engine.setManualExposure(iso, nanoseconds);
+            }
+
+            @Override
+            public void onExposureAuto() {
+                engine.setManualExposure(null, null);
+            }
+
+            @Override
+            public void onFocusChanged(float diopters) {
+                engine.setManualFocus(diopters);
+            }
+
+            @Override
+            public void onFocusAuto() {
+                engine.setManualFocus(null);
+            }
+
+            @Override
+            public void onWhiteBalanceChanged(int awbMode) {
+                engine.setWhiteBalance(awbMode);
+            }
+
+            @Override
+            public void onLockChanged(ProPanelView.Lock lock, boolean locked) {
+                switch (lock) {
+                    case AE:
+                        engine.setAeLock(locked);
+                        break;
+                    case AF:
+                        engine.setAfLock(locked);
+                        break;
+                    case AWB:
+                    default:
+                        engine.setAwbLock(locked);
+                        break;
+                }
+            }
+
+            @Override
+            public void onOverlayChanged(ProPanelView.Overlay overlay, boolean on) {
+                switch (overlay) {
+                    case GRID:
+                        gridOverlay.setVisibility(on ? View.VISIBLE : View.GONE);
+                        break;
+                    case ZEBRA:
+                        zebraOn = on;
+                        zebraOverlay.setVisibility(on ? View.VISIBLE : View.GONE);
+                        updateAnalysis();
+                        break;
+                    case HISTOGRAM:
+                        histogramOn = on;
+                        histogram.setVisibility(on ? View.VISIBLE : View.GONE);
+                        updateAnalysis();
+                        break;
+                    case LEVEL:
+                    default:
+                        levelView.setVisibility(on ? View.VISIBLE : View.GONE);
+                        break;
+                }
+            }
+        });
+
         rawToggle.setOnClickListener(v -> {
             rawOn = !rawOn;
             engine.setRawEnabled(rawOn);
@@ -398,6 +494,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         exposureSlider.setVisibility(exposureSlider.hasRange() ? View.VISIBLE : View.GONE);
         exposureSlider.setIndex(0);
         engine.setExposureIndex(0);
+        proPanel.resetManual();
 
         rebuildModes(lens);
     }
@@ -483,6 +580,25 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     @Override
     public void onProCapabilities(ProSettings.Capabilities capabilities) {
         proCapabilities = capabilities;
+        proPanel.setCapabilities(capabilities);
+    }
+
+    /** Histogram and zebra overlays read analysed frames; they are the only consumers of that stream. */
+    @Override
+    public void onAnalysisFrame(int[] bins, int[] zebraArgb, int width, int height) {
+        if (histogramOn) {
+            histogram.setBins(bins, width * height);
+        }
+        if (zebraOn) {
+            zebraOverlay.setBufferSize(preview.getBufferWidth(), preview.getBufferHeight());
+            preview.copyTransform(previewTransform);
+            zebraOverlay.setPreviewTransform(previewTransform);
+            zebraOverlay.setFrame(zebraArgb, width, height);
+        }
+    }
+
+    private void updateAnalysis() {
+        engine.setAnalysisEnabled(zebraOn || histogramOn);
     }
 
     @Override

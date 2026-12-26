@@ -85,6 +85,13 @@ public final class CameraEngine {
         /** Whether the current lens can capture RAW_SENSOR (DNG). Reported after each session configures. */
         void onRawCapability(boolean supported);
 
+        /**
+         * One analysed preview frame, for the histogram and zebra overlay. {@code zebraArgb} holds
+         * width*height ARGB pixels; transparent where there is no clipping. The arrays are reused
+         * after a few frames, so consume them during the callback.
+         */
+        void onAnalysisFrame(int[] histogram, int[] zebraArgb, int width, int height);
+
         /** Manual-control ranges and support for the current lens. Reported after each session configures. */
         void onProCapabilities(ProSettings.Capabilities capabilities);
 
@@ -121,6 +128,19 @@ public final class CameraEngine {
     /** Current display rotation in degrees (0, 90, 180, 270). Read on the background thread. */
     private int displayRotation;
     private final ProSettings pro = new ProSettings();
+
+    // Analysis stream: a small YUV preview copy used for the histogram and zebra overlay.
+    // Enabled only while the Pro overlays are on, because it costs a stream and CPU time.
+    private static final int ANALYSIS_TARGET_WIDTH = 320;
+    private static final int ANALYSIS_TARGET_HEIGHT = 240;
+    private static final int ZEBRA_THRESHOLD = 240;
+    private static final int ZEBRA_COLOR = 0xFFFF2D55;
+    private static final int ANALYSIS_BUFFERS = 3;
+    private ImageReader analysisReader;
+    private boolean analysisEnabled;
+    private final int[] histogram = new int[256];
+    private final int[][] analysisBuffers = new int[ANALYSIS_BUFFERS][];
+    private int analysisIndex;
     private final Map<Long, Image> pendingRawImages = new LinkedHashMap<>();
     private final Map<Long, TotalCaptureResult> pendingResults = new LinkedHashMap<>();
 
@@ -352,6 +372,22 @@ public final class CameraEngine {
         });
     }
 
+    /** Turns the histogram and zebra analysis stream on or off. */
+    public void setAnalysisEnabled(final boolean enabled) {
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                if (analysisEnabled == enabled) {
+                    return;
+                }
+                analysisEnabled = enabled;
+                if (started && device != null) {
+                    rebuildSession();
+                }
+            }
+        });
+    }
+
     /**
      * Enables RAW capture. When on and supported, every still produces a JPEG and a DNG from the
      * same exposure. Turning it on or off rebuilds the session, which briefly pauses the preview.
@@ -539,11 +575,31 @@ public final class CameraEngine {
                 rawReader = null;
             }
 
+            Size analysis = analysisEnabled
+                    ? chooseAnalysisSize(map.getOutputSizes(ImageFormat.YUV_420_888)) : null;
+            if (analysis != null) {
+                if (analysisReader == null || analysisReader.getWidth() != analysis.getWidth()
+                        || analysisReader.getHeight() != analysis.getHeight()) {
+                    if (analysisReader != null) {
+                        analysisReader.close();
+                    }
+                    analysisReader = ImageReader.newInstance(analysis.getWidth(), analysis.getHeight(),
+                            ImageFormat.YUV_420_888, 2);
+                    analysisReader.setOnImageAvailableListener(onAnalysisAvailable, bg);
+                }
+            } else if (analysisReader != null) {
+                analysisReader.close();
+                analysisReader = null;
+            }
+
             List<Surface> outputs = new ArrayList<>();
             outputs.add(previewSurface);
             outputs.add(jpegReader.getSurface());
             if (rawReader != null) {
                 outputs.add(rawReader.getSurface());
+            }
+            if (analysisReader != null) {
+                outputs.add(analysisReader.getSurface());
             }
             device.createCaptureSession(outputs, sessionCallback, bg);
         } catch (CameraAccessException | IllegalStateException e) {
@@ -889,6 +945,74 @@ public final class CameraEngine {
         }
     }
 
+    private final ImageReader.OnImageAvailableListener onAnalysisAvailable =
+            new ImageReader.OnImageAvailableListener() {
+                @Override
+                public void onImageAvailable(ImageReader reader) {
+                    Image image = reader.acquireLatestImage();
+                    if (image == null) {
+                        return;
+                    }
+                    try {
+                        int w = image.getWidth();
+                        int h = image.getHeight();
+                        Image.Plane luma = image.getPlanes()[0];
+                        ByteBuffer buf = luma.getBuffer();
+                        int stride = luma.getRowStride();
+
+                        int[] out = analysisBuffers[analysisIndex];
+                        if (out == null || out.length != w * h) {
+                            out = new int[w * h];
+                            analysisBuffers[analysisIndex] = out;
+                        }
+                        Arrays.fill(histogram, 0);
+                        for (int y = 0; y < h; y++) {
+                            int rowBase = y * stride;
+                            int outBase = y * w;
+                            for (int x = 0; x < w; x++) {
+                                int v = buf.get(rowBase + x) & 0xFF;
+                                histogram[v]++;
+                                // Diagonal stripes on clipped highlights, 8-pixel bands.
+                                boolean stripe = v >= ZEBRA_THRESHOLD && (((x + y) >> 3) & 1) == 0;
+                                out[outBase + x] = stripe ? ZEBRA_COLOR : 0;
+                            }
+                        }
+                        final int[] frame = out;
+                        final int[] bins = histogram.clone();
+                        analysisIndex = (analysisIndex + 1) % ANALYSIS_BUFFERS;
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (listener != null) {
+                                    listener.onAnalysisFrame(bins, frame, w, h);
+                                }
+                            }
+                        });
+                    } finally {
+                        image.close();
+                    }
+                }
+            };
+
+    /** Smallest 4:3 YUV size at least 320x240, so analysis stays cheap. */
+    static Size chooseAnalysisSize(Size[] sizes) {
+        if (sizes == null || sizes.length == 0) {
+            return null;
+        }
+        Size best = null;
+        long bestArea = Long.MAX_VALUE;
+        long target = (long) ANALYSIS_TARGET_WIDTH * ANALYSIS_TARGET_HEIGHT;
+        for (Size sz : sizes) {
+            boolean fourThree = Math.abs((float) sz.getWidth() / sz.getHeight() - PREVIEW_ASPECT) < 0.02f;
+            long area = (long) sz.getWidth() * sz.getHeight();
+            if (fourThree && area >= target && area < bestArea) {
+                best = sz;
+                bestArea = area;
+            }
+        }
+        return best != null ? best : chooseBySize(sizes, PREVIEW_ASPECT, Long.MAX_VALUE);
+    }
+
     private void postPhotoSaved(final Uri uri) {
         ui.post(new Runnable() {
             @Override
@@ -948,6 +1072,10 @@ public final class CameraEngine {
         if (rawReader != null) {
             rawReader.close();
             rawReader = null;
+        }
+        if (analysisReader != null) {
+            analysisReader.close();
+            analysisReader = null;
         }
         for (Image image : pendingRawImages.values()) {
             image.close();

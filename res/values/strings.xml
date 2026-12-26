@@ -27,4 +27,6 @@
     <string name="raw_capture">RAW capture, saves DNG with the JPEG</string>
     <string name="photo_saved_raw">RAW and JPEG saved</string>
     <string name="photo_failed_storage">Could not save. Storage may be full.</string>
+    <string name="pro_label">PRO</string>
+    <string name="pro_mode">Pro controls</string>
 </resources>

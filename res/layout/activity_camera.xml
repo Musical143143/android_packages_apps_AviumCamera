@@ -10,6 +10,34 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
+    <com.avium.camera.ui.glass.GridOverlayView
+        android:id="@+id/grid_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <com.avium.camera.ui.glass.ZebraOverlayView
+        android:id="@+id/zebra_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <com.avium.camera.ui.glass.HistogramView
+        android:id="@+id/histogram"
+        android:layout_width="120dp"
+        android:layout_height="56dp"
+        android:layout_gravity="start|top"
+        android:layout_marginStart="@dimen/edge_margin"
+        android:layout_marginTop="120dp"
+        android:padding="4dp"
+        android:visibility="gone" />
+
+    <com.avium.camera.ui.glass.LevelView
+        android:id="@+id/level"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
     <com.avium.camera.ui.glass.FocusRingView
         android:id="@+id/focus_ring"
         android:layout_width="match_parent"
@@ -43,6 +71,20 @@
             android:layout_weight="1" />
 
         <TextView
+            android:id="@+id/pro_toggle"
+            android:layout_width="wrap_content"
+            android:layout_height="@dimen/side_button_size"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/glass_pill"
+            android:contentDescription="@string/pro_mode"
+            android:gravity="center"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:text="@string/pro_label"
+            android:textColor="@color/label_secondary"
+            android:textSize="@dimen/label_size" />
+
+        <TextView
             android:id="@+id/raw_toggle"
             android:layout_width="wrap_content"
             android:layout_height="@dimen/side_button_size"
@@ -74,6 +116,20 @@
         android:paddingStart="@dimen/edge_margin"
         android:paddingEnd="@dimen/edge_margin"
         android:paddingBottom="24dp">
+
+        <ScrollView
+            android:id="@+id/pro_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:maxHeight="300dp"
+            android:visibility="gone">
+
+            <com.avium.camera.ui.ProPanelView
+                android:id="@+id/pro_panel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+        </ScrollView>
 
         <com.avium.camera.ui.glass.ExposureSliderView
             android:id="@+id/exposure_slider"

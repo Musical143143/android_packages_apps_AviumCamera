@@ -78,6 +78,20 @@ public final class CameraPreviewView extends TextureView {
         setTransform(transform);
     }
 
+    /** Width of the preview buffer in pixels, before rotation. Overlays use it to match the frame. */
+    public int getBufferWidth() {
+        return bufferWidth;
+    }
+
+    public int getBufferHeight() {
+        return bufferHeight;
+    }
+
+    /** Copies the current preview transform, so overlays can draw in buffer coordinates. */
+    public void copyTransform(Matrix out) {
+        out.set(transform);
+    }
+
     /**
      * Converts a view-space touch point into normalized buffer coordinates in 0..1.
      * Returns null when the transform has not been computed yet.
