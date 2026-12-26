@@ -37,16 +37,21 @@ final class PhotoPostProcessor {
         final int rotation;
         /** Flatten the page into a scan when one is found. */
         final boolean documentScan;
+        /** Face to keep sharp in portrait mode (upright-normalised), or null for no portrait effect. */
+        final PortraitComposer.Face portrait;
 
-        Options(PhotoFilter filter, boolean watermark, int rotation, boolean documentScan) {
+        Options(PhotoFilter filter, boolean watermark, int rotation, boolean documentScan,
+                PortraitComposer.Face portrait) {
             this.filter = filter;
             this.watermark = watermark;
             this.rotation = rotation;
             this.documentScan = documentScan;
+            this.portrait = portrait;
         }
 
         boolean isIdentity() {
-            return filter == PhotoFilter.NONE && !watermark && rotation == 0 && !documentScan;
+            return filter == PhotoFilter.NONE && !watermark && rotation == 0 && !documentScan
+                    && portrait == null;
         }
     }
 
@@ -61,6 +66,7 @@ final class PhotoPostProcessor {
         Bitmap oriented = null;
         Bitmap flattened = null;
         Bitmap output = null;
+        Bitmap portrait = null;
         try {
             source = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
             if (source == null) {
@@ -72,6 +78,11 @@ final class PhotoPostProcessor {
                 flattened = flatten(oriented);
                 if (flattened != null) {
                     base = flattened;
+                }
+            } else if (options.portrait != null) {
+                portrait = applyPortrait(oriented, options.portrait);
+                if (portrait != null) {
+                    base = portrait;
                 }
             }
             output = Bitmap.createBitmap(base.getWidth(), base.getHeight(), Bitmap.Config.ARGB_8888);
@@ -94,10 +105,45 @@ final class PhotoPostProcessor {
         } finally {
             recycle(output);
             recycle(flattened);
+            recycle(portrait);
             if (oriented != source) {
                 recycle(oriented);
             }
             recycle(source);
+        }
+    }
+
+    /**
+     * Keeps the subject ellipse around the face sharp and blurs the rest. The blur is computed at a
+     * quarter of the resolution and scaled back up, so memory stays near two full-size pixel arrays.
+     * Returns null if it cannot run; the caller then keeps the unblurred photo.
+     */
+    private static Bitmap applyPortrait(Bitmap oriented, PortraitComposer.Face face) {
+        int w = oriented.getWidth();
+        int h = oriented.getHeight();
+        int dw = Math.max(1, w / 4);
+        int dh = Math.max(1, h / 4);
+        Bitmap small = null;
+        Bitmap softSmall = null;
+        Bitmap soft = null;
+        try {
+            small = Bitmap.createScaledBitmap(oriented, dw, dh, true);
+            int[] smallPixels = new int[dw * dh];
+            small.getPixels(smallPixels, 0, dw, 0, 0, dw, dh);
+            int[] blurred = PortraitComposer.boxBlur(smallPixels, dw, dh, Math.max(2, dw / 40));
+            softSmall = Bitmap.createBitmap(blurred, dw, dh, Bitmap.Config.ARGB_8888);
+            soft = Bitmap.createScaledBitmap(softSmall, w, h, true);
+            int[] full = new int[w * h];
+            oriented.getPixels(full, 0, w, 0, 0, w, h);
+            int[] softFull = new int[w * h];
+            soft.getPixels(softFull, 0, w, 0, 0, w, h);
+            float[] e = PortraitComposer.subjectEllipse(face, w, h);
+            PortraitComposer.blend(full, softFull, w, h, e[0], e[1], e[2], e[3]);
+            return Bitmap.createBitmap(full, w, h, Bitmap.Config.ARGB_8888);
+        } finally {
+            recycle(small);
+            recycle(softSmall);
+            recycle(soft);
         }
     }
 

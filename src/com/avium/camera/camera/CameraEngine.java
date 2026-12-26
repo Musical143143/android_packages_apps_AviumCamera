@@ -169,6 +169,8 @@ public final class CameraEngine {
     private boolean analysisEnabled;
     /** Set from the settings screen; detected faces steer the AF region. */
     private volatile boolean faceTracking;
+    /** Latest face in upright coordinates, for portrait mode. Null when no face was seen. */
+    private volatile PortraitComposer.Face lastFace;
     /** When on, analysis frames are scanned for QR codes and each new code is reported once. */
     private volatile boolean qrScanning;
     private volatile QrListener qrListener;
@@ -324,11 +326,19 @@ public final class CameraEngine {
                 if (newMode == mode) {
                     return;
                 }
+                boolean before = wantsAnalysis();
                 mode = newMode;
                 if (lens != null && !newMode.isSupportedBy(lens)) {
                     mode = CameraMode.PHOTO;
                 }
-                applyRepeating();
+                if (mode != CameraMode.PORTRAIT) {
+                    lastFace = null;
+                }
+                if (before != wantsAnalysis() && started && device != null && activeRecorder == null) {
+                    rebuildSession();
+                } else {
+                    applyRepeating();
+                }
             }
         });
     }
@@ -1090,7 +1100,7 @@ public final class CameraEngine {
 
     /** Whether the analysis stream must run: for the overlays, or to measure the scene for AUTO HDR. */
     private boolean wantsAnalysis() {
-        return analysisEnabled || faceTracking || qrScanning
+        return analysisEnabled || faceTracking || qrScanning || mode == CameraMode.PORTRAIT
                 || (hdrSetting == HdrSetting.AUTO && lens != null && lens.supportsHdrScene);
     }
 
@@ -1303,7 +1313,8 @@ public final class CameraEngine {
                         buffer.get(bytes);
                         PhotoPostProcessor.Options options = new PhotoPostProcessor.Options(
                                 photoFilter, watermarkOn, jpegOrientation(),
-                                mode == CameraMode.DOCUMENT);
+                                mode == CameraMode.DOCUMENT,
+                                mode == CameraMode.PORTRAIT ? lastFace : null);
                         photoSaver.saveProcessed(bytes, options, new PhotoSaver.Callback() {
                             @Override
                             public void onSaved(final Uri uri) {
@@ -1673,7 +1684,7 @@ public final class CameraEngine {
      * Must be called while the image is still open.
      */
     private void maybeTrackFaces(Image image, int w, int h) {
-        if (!faceTracking || faceBusy.get()) {
+        if (!(faceTracking || mode == CameraMode.PORTRAIT) || faceBusy.get()) {
             return;
         }
         if (++faceFrameCounter % FACE_EVERY_N_FRAMES != 0) {
@@ -1694,11 +1705,16 @@ public final class CameraEngine {
             @Override
             public void run() {
                 try {
-                    float[] c = faceTracking ? faceTracker.detect(copy, w, h, rotation) : null;
-                    long now = SystemClock.uptimeMillis();
-                    if (c != null && now - lastFaceFocusMs >= FACE_REFOCUS_INTERVAL_MS) {
-                        lastFaceFocusMs = now;
-                        triggerFocus(c[0], c[1]);
+                    float[] c = faceTracker.detect(copy, w, h, rotation);
+                    if (c == null) {
+                        lastFace = null;
+                    } else {
+                        lastFace = new PortraitComposer.Face(c[2], c[3], c[4]);
+                        long now = SystemClock.uptimeMillis();
+                        if (faceTracking && now - lastFaceFocusMs >= FACE_REFOCUS_INTERVAL_MS) {
+                            lastFaceFocusMs = now;
+                            triggerFocus(c[0], c[1]);
+                        }
                     }
                 } finally {
                     faceBusy.set(false);

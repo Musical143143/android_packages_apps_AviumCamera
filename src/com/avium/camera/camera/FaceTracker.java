@@ -29,7 +29,9 @@ final class FaceTracker {
     /**
      * @param luma     tightly packed luma plane, w*h bytes, sensor orientation
      * @param rotation display-to-sensor rotation in degrees (0, 90, 180, 270)
-     * @return {x, y} of the largest face centre in sensor-normalised coordinates, or null
+     * @return {sensorX, sensorY, uprightX, uprightY, eyeShare} for the largest face: the centre in
+     *         sensor-normalised coordinates (for AF), the centre in upright-normalised coordinates
+     *         (matches the saved photo), and the eye distance as a share of the upright width; or null
      */
     float[] detect(byte[] luma, int w, int h, int rotation) {
         int rot = ((rotation % 360) + 360) % 360;
@@ -73,7 +75,7 @@ final class FaceTracker {
         best.getMidPoint(midPoint);
         float ox = midPoint.x / tw;
         float oy = midPoint.y / th;
-        return new float[] {sensorX(ox, oy, rot), sensorY(ox, oy, rot)};
+        return new float[] {sensorX(ox, oy, rot), sensorY(ox, oy, rot), ox, oy, bestEyes / tw};
     }
 
     /** Releases the bitmap and detector so the next call starts clean. */

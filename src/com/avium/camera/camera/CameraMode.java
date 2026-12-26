@@ -30,6 +30,12 @@ public enum CameraMode {
     DOCUMENT(R.string.mode_document, CameraMetadata.CONTROL_SCENE_MODE_DISABLED),
 
     /**
+     * Portrait: the face is kept sharp and the background is softened. This is an estimate from
+     * the detected face, not depth; it runs on any lens.
+     */
+    PORTRAIT(R.string.mode_portrait, CameraMetadata.CONTROL_SCENE_MODE_DISABLED),
+
+    /**
      * Video. The shutter records instead of capturing a still. No scene mode: scene modes
      * are not defined for recording sessions.
      */
@@ -54,6 +60,7 @@ public enum CameraMode {
             case PHOTO:
             case BURST:
             case DOCUMENT:
+            case PORTRAIT:
             case VIDEO:
             default:
                 return true;
