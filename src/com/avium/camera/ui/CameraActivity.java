@@ -97,6 +97,8 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     private ImageButton pauseButton;
     private ImageButton snapshotButton;
     private ImageButton settingsButton;
+    private ImageButton quickSettingsButton;
+    private QuickSettingsSheet quickSettings;
     private CameraSettings settings;
     private View videoOptions;
     private TextView videoQuality;
@@ -183,6 +185,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         pauseButton = findViewById(R.id.pause_button);
         snapshotButton = findViewById(R.id.snapshot_button);
         settingsButton = findViewById(R.id.settings_button);
+        quickSettingsButton = findViewById(R.id.quick_settings_button);
         videoOptions = findViewById(R.id.video_options);
         photoOptions = findViewById(R.id.photo_options);
         filterToggle = findViewById(R.id.filter_toggle);
@@ -258,6 +261,9 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
 
     @Override
     protected void onStop() {
+        if (quickSettings != null) {
+            quickSettings.dismiss();
+        }
         visible = false;
         engine.stop();
         super.onStop();
@@ -395,6 +401,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         });
 
         pauseButton.setOnClickListener(v -> togglePause());
+        quickSettingsButton.setOnClickListener(v -> showQuickSettings());
         settingsButton.setOnClickListener(v ->
                 startActivity(new Intent(this, SettingsActivity.class)));
         snapshotButton.setOnClickListener(v -> engine.capturePhoto());
@@ -486,34 +493,11 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
 
             @Override
             public void onOverlayChanged(ProPanelView.Overlay overlay, boolean on) {
-                switch (overlay) {
-                    case GRID:
-                        gridOverlay.setVisibility(on ? View.VISIBLE : View.GONE);
-                        break;
-                    case ZEBRA:
-                        zebraOn = on;
-                        zebraOverlay.setVisibility(on ? View.VISIBLE : View.GONE);
-                        updateAnalysis();
-                        break;
-                    case HISTOGRAM:
-                        histogramOn = on;
-                        histogram.setVisibility(on ? View.VISIBLE : View.GONE);
-                        updateAnalysis();
-                        break;
-                    case LEVEL:
-                    default:
-                        levelView.setVisibility(on ? View.VISIBLE : View.GONE);
-                        break;
-                }
+                setOverlay(overlay, on);
             }
         });
 
-        hdrToggle.setOnClickListener(v -> {
-            hdrSetting = hdrSetting.next();
-            settings.setHdr(hdrSetting);
-            engine.setHdr(hdrSetting);
-            updateHdrToggle();
-        });
+        hdrToggle.setOnClickListener(v -> cycleHdr());
 
         rawToggle.setOnClickListener(v -> {
             rawOn = !rawOn;
@@ -666,6 +650,87 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         }
         updateHdrToggle();
     }
+
+    private void setOverlay(ProPanelView.Overlay overlay, boolean on) {
+        switch (overlay) {
+            case GRID:
+                gridOverlay.setVisibility(on ? View.VISIBLE : View.GONE);
+                break;
+            case ZEBRA:
+                zebraOn = on;
+                zebraOverlay.setVisibility(on ? View.VISIBLE : View.GONE);
+                updateAnalysis();
+                break;
+            case HISTOGRAM:
+                histogramOn = on;
+                histogram.setVisibility(on ? View.VISIBLE : View.GONE);
+                updateAnalysis();
+                break;
+            case LEVEL:
+            default:
+                levelView.setVisibility(on ? View.VISIBLE : View.GONE);
+                break;
+        }
+    }
+
+    private void cycleHdr() {
+        hdrSetting = hdrSetting.next();
+        settings.setHdr(hdrSetting);
+        engine.setHdr(hdrSetting);
+        updateHdrToggle();
+    }
+
+    private void showQuickSettings() {
+        boolean[] s = new boolean[QuickSettingsSheet.Item.values().length];
+        s[QuickSettingsSheet.Item.GRID.ordinal()] = gridOverlay.getVisibility() == View.VISIBLE;
+        s[QuickSettingsSheet.Item.LEVEL.ordinal()] = levelView.getVisibility() == View.VISIBLE;
+        s[QuickSettingsSheet.Item.ZEBRA.ordinal()] = zebraOn;
+        s[QuickSettingsSheet.Item.HISTOGRAM.ordinal()] = histogramOn;
+        s[QuickSettingsSheet.Item.FACE_TRACKING.ordinal()] = settings.faceTracking();
+        s[QuickSettingsSheet.Item.QR_SCAN.ordinal()] = settings.qrScan();
+        s[QuickSettingsSheet.Item.WATERMARK.ordinal()] = watermarkOn;
+        quickSettings = new QuickSettingsSheet(this, quickSettingsListener);
+        quickSettings.show(s, hdrToggle.getText().toString());
+    }
+
+    private final QuickSettingsSheet.Listener quickSettingsListener = new QuickSettingsSheet.Listener() {
+        @Override
+        public void onItemChanged(QuickSettingsSheet.Item item, boolean on) {
+            switch (item) {
+                case GRID:
+                    setOverlay(ProPanelView.Overlay.GRID, on);
+                    break;
+                case LEVEL:
+                    setOverlay(ProPanelView.Overlay.LEVEL, on);
+                    break;
+                case ZEBRA:
+                    setOverlay(ProPanelView.Overlay.ZEBRA, on);
+                    break;
+                case HISTOGRAM:
+                    setOverlay(ProPanelView.Overlay.HISTOGRAM, on);
+                    break;
+                case FACE_TRACKING:
+                    settings.setFaceTracking(on);
+                    engine.setFaceTracking(on);
+                    break;
+                case QR_SCAN:
+                    settings.setQrScan(on);
+                    engine.setQrScanning(on);
+                    break;
+                case WATERMARK:
+                default:
+                    watermarkOn = on;
+                    updatePhotoOptions();
+                    break;
+            }
+        }
+
+        @Override
+        public String onHdrCycled() {
+            cycleHdr();
+            return hdrToggle.getText().toString();
+        }
+    };
 
     /** Filter and watermark apply to saved photos, so they are offered in every non-video mode. */
     private void updatePhotoOptions() {

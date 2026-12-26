@@ -31,6 +31,16 @@
     <string name="pro_mode">Pro controls</string>
     <string name="mode_video">Video</string>
     <string name="settings_button">Settings</string>
+    <string name="quick_settings_button">Quick settings</string>
+    <string name="quick_settings_title">Quick settings</string>
+    <string name="qs_grid">Grid</string>
+    <string name="qs_level">Level</string>
+    <string name="qs_zebra">Zebra highlights</string>
+    <string name="qs_histogram">Histogram</string>
+    <string name="qs_face_tracking">Face tracking focus</string>
+    <string name="qs_qr">QR scanning</string>
+    <string name="qs_watermark">Watermark photos</string>
+    <string name="qs_hdr">HDR: %1$s</string>
     <string name="settings_title">Settings</string>
     <string name="settings_theme">Theme</string>
     <string name="theme_system">System</string>
