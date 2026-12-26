@@ -15,4 +15,16 @@
     <string name="switch_camera">Switch camera</string>
     <string name="shutter">Take photo</string>
     <string name="exposure">Exposure compensation</string>
+    <string name="camera_error_permission">Camera permission is not granted.</string>
+    <string name="camera_error_open">Unable to open the camera.</string>
+    <string name="camera_error_disconnected">The camera was disconnected.</string>
+    <string name="camera_error_retrying">The camera stopped unexpectedly. Retrying…</string>
+    <string name="camera_error_no_config">This camera reports no stream configuration.</string>
+    <string name="camera_error_no_size">No usable preview or photo size on this lens.</string>
+    <string name="camera_error_preview">Unable to start the preview.</string>
+    <string name="camera_error_configure">The preview could not be configured for this lens.</string>
+    <string name="raw_label">RAW</string>
+    <string name="raw_capture">RAW capture, saves DNG with the JPEG</string>
+    <string name="photo_saved_raw">RAW and JPEG saved</string>
+    <string name="photo_failed_storage">Could not save. Storage may be full.</string>
 </resources>

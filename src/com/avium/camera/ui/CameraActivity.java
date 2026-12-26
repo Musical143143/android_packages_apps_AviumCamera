@@ -60,6 +60,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     private GlassSegmentedControl lensSelector;
     private GlassSegmentedControl modeSelector;
     private ImageView galleryThumbnail;
+    private TextView rawToggle;
     private ShutterButton shutter;
     private View topBar;
     private View controls;
@@ -79,6 +80,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     private Uri lastPhotoUri;
     private boolean frontActive;
     private boolean flashOn;
+    private boolean rawOn;
     private CameraMode mode = CameraMode.PHOTO;
     private float zoom = 1f;
     private boolean visible;
@@ -104,6 +106,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         lensSelector = findViewById(R.id.lens_selector);
         modeSelector = findViewById(R.id.mode_selector);
         galleryThumbnail = findViewById(R.id.gallery_thumbnail);
+        rawToggle = findViewById(R.id.raw_toggle);
         shutter = findViewById(R.id.shutter);
         topBar = findViewById(R.id.top_bar);
         controls = findViewById(R.id.controls);
@@ -249,6 +252,12 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         });
 
         switchButton.setOnClickListener(v -> toggleFrontBack());
+
+        rawToggle.setOnClickListener(v -> {
+            rawOn = !rawOn;
+            engine.setRawEnabled(rawOn);
+            updateRawToggle();
+        });
 
         galleryThumbnail.setOnClickListener(v -> openLastPhoto());
         galleryThumbnail.setClipToOutline(true);
@@ -433,18 +442,39 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     }
 
     @Override
+    public void onRawCapability(boolean supported) {
+        rawToggle.setVisibility(supported ? View.VISIBLE : View.GONE);
+        if (!supported && rawOn) {
+            rawOn = false;
+            engine.setRawEnabled(false);
+        }
+        updateRawToggle();
+    }
+
+    private void updateRawToggle() {
+        rawToggle.setTextColor(getColor(rawOn ? R.color.accent : R.color.label_secondary));
+        rawToggle.setSelected(rawOn);
+    }
+
+    @Override
     public void onFocusResult(float normX, float normY, boolean locked) {
         focusRing.setLocked(locked);
     }
 
     @Override
     public void onPhotoSaved(Uri uri) {
-        lastPhotoUri = uri;
-        showStatus(getString(R.string.photo_saved), false);
+        showStatus(getString(rawOn ? R.string.photo_saved_raw : R.string.photo_saved), false);
         background.execute(() -> {
+            // Only JPEGs become the gallery thumbnail; DNG files cannot be previewed by the system.
+            if (!"image/jpeg".equals(getContentResolver().getType(uri))) {
+                return;
+            }
             try {
                 Bitmap thumb = getContentResolver().loadThumbnail(uri, new Size(256, 256), null);
-                runOnUiThread(() -> galleryThumbnail.setImageBitmap(thumb));
+                runOnUiThread(() -> {
+                    lastPhotoUri = uri;
+                    galleryThumbnail.setImageBitmap(thumb);
+                });
             } catch (IOException e) {
                 // The photo is saved; only the preview thumbnail is missing.
             }
@@ -453,12 +483,14 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
 
     @Override
     public void onPhotoFailed(Exception cause) {
-        showStatus(getString(R.string.photo_failed), true);
+        int message = cause instanceof PhotoSaver.StorageException
+                ? R.string.photo_failed_storage : R.string.photo_failed;
+        showStatus(getString(message), false);
     }
 
     @Override
-    public void onCameraError(String message, boolean fatal) {
-        showStatus(fatal ? getString(R.string.camera_error_fatal) : message, fatal);
+    public void onCameraError(int messageRes, boolean fatal) {
+        showStatus(getString(messageRes), fatal);
     }
 
     private void showStatus(String message, boolean persistent) {

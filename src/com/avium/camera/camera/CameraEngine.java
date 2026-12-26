@@ -1,6 +1,8 @@
 package com.avium.camera.camera;
 
 import android.Manifest;
+
+import com.avium.camera.R;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.ImageFormat;
@@ -15,9 +17,11 @@ import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
+import android.hardware.camera2.DngCreator;
 import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.StreamConfigurationMap;
+import android.media.ExifInterface;
 import android.media.Image;
 import android.media.ImageReader;
 import android.net.Uri;
@@ -31,7 +35,11 @@ import android.util.Size;
 import android.view.Surface;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Owns the Camera2 pipeline: device lifecycle, the preview session, JPEG still capture,
@@ -74,7 +82,10 @@ public final class CameraEngine {
         void onPhotoFailed(Exception cause);
 
         /** A recoverable (fatal == false) or unrecoverable (fatal == true) camera error. */
-        void onCameraError(String message, boolean fatal);
+        /** Whether the current lens can capture RAW_SENSOR (DNG). Reported after each session configures. */
+        void onRawCapability(boolean supported);
+
+        void onCameraError(int messageRes, boolean fatal);
     }
 
     private final Context context;
@@ -97,6 +108,15 @@ public final class CameraEngine {
     private SurfaceTexture previewTexture;
     private int openRetries;
     private boolean opening;
+
+    // RAW (DNG) state. RAW images and their capture results arrive on separate callbacks in
+    // either order, so each side waits for the other, keyed by sensor timestamp.
+    private static final int RAW_MAX_IMAGES = 2;
+    private static final int PENDING_LIMIT = 4;
+    private ImageReader rawReader;
+    private boolean rawEnabled;
+    private final Map<Long, Image> pendingRawImages = new LinkedHashMap<>();
+    private final Map<Long, TotalCaptureResult> pendingResults = new LinkedHashMap<>();
 
     private float zoom = 1f;
     private int evIndex;
@@ -252,6 +272,25 @@ public final class CameraEngine {
         });
     }
 
+    /**
+     * Enables RAW capture. When on and supported, every still produces a JPEG and a DNG from the
+     * same exposure. Turning it on or off rebuilds the session, which briefly pauses the preview.
+     */
+    public void setRawEnabled(final boolean enabled) {
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                if (rawEnabled == enabled) {
+                    return;
+                }
+                rawEnabled = enabled;
+                if (started && device != null) {
+                    rebuildSession();
+                }
+            }
+        });
+    }
+
     /** Captures a JPEG still and saves it through {@link PhotoSaver}. */
     public void capturePhoto() {
         bg.post(new Runnable() {
@@ -285,7 +324,7 @@ public final class CameraEngine {
         }
         if (context.checkSelfPermission(Manifest.permission.CAMERA)
                 != PackageManager.PERMISSION_GRANTED) {
-            postError("Camera permission is not granted.", true);
+            postError(R.string.camera_error_permission, true);
             return;
         }
         try {
@@ -295,14 +334,14 @@ public final class CameraEngine {
         } catch (CameraAccessException | IllegalArgumentException | SecurityException e) {
             opening = false;
             Log.e(TAG, "openCamera failed", e);
-            postError("Unable to open camera " + lens.cameraId, false);
+            postError(R.string.camera_error_open, false);
             scheduleRetry();
         }
     }
 
     private void scheduleRetry() {
         if (openRetries >= MAX_OPEN_RETRIES) {
-            postError("The camera could not be opened.", true);
+            postError(R.string.camera_error_fatal, true);
             return;
         }
         openRetries++;
@@ -338,7 +377,7 @@ public final class CameraEngine {
                 device = null;
             }
             if (started) {
-                postError("Camera disconnected.", false);
+                postError(R.string.camera_error_disconnected, false);
                 scheduleRetry();
             }
         }
@@ -353,7 +392,7 @@ public final class CameraEngine {
                 device = null;
             }
             if (started) {
-                postError("The camera stopped unexpectedly. Retrying…", false);
+                postError(R.string.camera_error_retrying, false);
                 scheduleRetry();
             }
         }
@@ -369,13 +408,13 @@ public final class CameraEngine {
             StreamConfigurationMap map = characteristics.get(
                     CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             if (map == null) {
-                postError("Camera exposes no stream configuration.", true);
+                postError(R.string.camera_error_no_config, true);
                 return;
             }
             Size preview = choosePreviewSize(map.getOutputSizes(SurfaceTexture.class));
             Size still = chooseStillSize(map.getOutputSizes(ImageFormat.JPEG), preview);
             if (preview == null || still == null) {
-                postError("No usable preview or photo size for this lens.", true);
+                postError(R.string.camera_error_no_size, true);
                 return;
             }
 
@@ -403,11 +442,33 @@ public final class CameraEngine {
                 jpegReader.setOnImageAvailableListener(onJpegAvailable, bg);
             }
 
-            device.createCaptureSession(Arrays.asList(previewSurface, jpegReader.getSurface()),
-                    sessionCallback, bg);
+            Size raw = rawEnabled && supportsRaw(characteristics)
+                    ? largestSize(map.getOutputSizes(ImageFormat.RAW_SENSOR)) : null;
+            if (raw != null) {
+                if (rawReader == null || rawReader.getWidth() != raw.getWidth()
+                        || rawReader.getHeight() != raw.getHeight()) {
+                    if (rawReader != null) {
+                        rawReader.close();
+                    }
+                    rawReader = ImageReader.newInstance(raw.getWidth(), raw.getHeight(),
+                            ImageFormat.RAW_SENSOR, RAW_MAX_IMAGES);
+                    rawReader.setOnImageAvailableListener(onRawAvailable, bg);
+                }
+            } else if (rawReader != null) {
+                rawReader.close();
+                rawReader = null;
+            }
+
+            List<Surface> outputs = new ArrayList<>();
+            outputs.add(previewSurface);
+            outputs.add(jpegReader.getSurface());
+            if (rawReader != null) {
+                outputs.add(rawReader.getSurface());
+            }
+            device.createCaptureSession(outputs, sessionCallback, bg);
         } catch (CameraAccessException | IllegalStateException e) {
             Log.e(TAG, "createCaptureSession failed", e);
-            postError("Unable to start the preview.", false);
+            postError(R.string.camera_error_preview, false);
         }
     }
 
@@ -421,6 +482,16 @@ public final class CameraEngine {
                     }
                     session = configured;
                     applyRepeating();
+                    final boolean rawSupported = characteristics != null
+                            && supportsRaw(characteristics);
+                    ui.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (listener != null) {
+                                listener.onRawCapability(rawSupported);
+                            }
+                        }
+                    });
                     final CameraCatalog.Lens ready = lens;
                     ui.post(new Runnable() {
                         @Override
@@ -435,7 +506,7 @@ public final class CameraEngine {
                 @Override
                 public void onConfigureFailed(CameraCaptureSession failed) {
                     Log.e(TAG, "Session configuration failed");
-                    postError("The preview could not be configured for this lens.", false);
+                    postError(R.string.camera_error_configure, false);
                 }
             };
 
@@ -576,6 +647,9 @@ public final class CameraEngine {
             CaptureRequest.Builder builder = device.createCaptureRequest(
                     CameraDevice.TEMPLATE_STILL_CAPTURE);
             builder.addTarget(jpegReader.getSurface());
+            if (rawReader != null) {
+                builder.addTarget(rawReader.getSurface());
+            }
             applyCommon(builder);
             builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,
                     CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE);
@@ -586,6 +660,25 @@ public final class CameraEngine {
                 public void onCaptureFailed(CameraCaptureSession s, CaptureRequest request,
                                             CaptureFailure failure) {
                     postPhotoFailed(new IllegalStateException("Capture failed: " + failure.getReason()));
+                }
+
+                @Override
+                public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest request,
+                                               TotalCaptureResult result) {
+                    if (rawReader == null) {
+                        return;
+                    }
+                    Long timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP);
+                    if (timestamp == null) {
+                        return;
+                    }
+                    Image image = pendingRawImages.remove(timestamp);
+                    if (image != null) {
+                        saveDng(image, result);
+                    } else {
+                        pendingResults.put(timestamp, result);
+                        trimPendingResults();
+                    }
                 }
             }, bg);
         } catch (CameraAccessException | IllegalStateException e) {
@@ -629,6 +722,85 @@ public final class CameraEngine {
                 }
             };
 
+    private final ImageReader.OnImageAvailableListener onRawAvailable =
+            new ImageReader.OnImageAvailableListener() {
+                @Override
+                public void onImageAvailable(ImageReader reader) {
+                    Image image = reader.acquireLatestImage();
+                    if (image == null) {
+                        return;
+                    }
+                    long timestamp = image.getTimestamp();
+                    TotalCaptureResult result = pendingResults.remove(timestamp);
+                    if (result != null) {
+                        saveDng(image, result);
+                    } else {
+                        // Keep the image until its result arrives; the oldest are dropped when full.
+                        Image previous = pendingRawImages.put(timestamp, image);
+                        if (previous != null) {
+                            previous.close();
+                        }
+                        trimPendingImages();
+                    }
+                }
+            };
+
+    /** Writes one DNG using the capture's own metadata, then releases the image. */
+    private void saveDng(final Image image, final TotalCaptureResult result) {
+        if (characteristics == null || lens == null) {
+            image.close();
+            postPhotoFailed(new IllegalStateException("Camera closed before the RAW image was saved."));
+            return;
+        }
+        final DngCreator dng = new DngCreator(characteristics, result);
+        dng.setOrientation(exifOrientation(lens.sensorOrientation));
+        photoSaver.saveWith(PhotoSaver.MIME_DNG, ".dng", new PhotoSaver.StreamWriter() {
+            @Override
+            public void write(java.io.OutputStream out) throws java.io.IOException {
+                dng.writeImage(out, image);
+            }
+        }, new PhotoSaver.Callback() {
+            @Override
+            public void onSaved(Uri uri) {
+                dng.close();
+                image.close();
+                postPhotoSaved(uri);
+            }
+
+            @Override
+            public void onFailed(Exception e) {
+                dng.close();
+                image.close();
+                postPhotoFailed(e);
+            }
+        });
+    }
+
+    private void trimPendingImages() {
+        while (pendingRawImages.size() > PENDING_LIMIT) {
+            java.util.Iterator<Image> it = pendingRawImages.values().iterator();
+            it.next().close();
+            it.remove();
+        }
+    }
+
+    private void trimPendingResults() {
+        while (pendingResults.size() > PENDING_LIMIT) {
+            pendingResults.remove(pendingResults.keySet().iterator().next());
+        }
+    }
+
+    private void postPhotoSaved(final Uri uri) {
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                if (listener != null) {
+                    listener.onPhotoSaved(uri);
+                }
+            }
+        });
+    }
+
     private void postPhotoFailed(final Exception e) {
         ui.post(new Runnable() {
             @Override
@@ -640,12 +812,12 @@ public final class CameraEngine {
         });
     }
 
-    private void postError(final String message, final boolean fatal) {
+    private void postError(final int messageRes, final boolean fatal) {
         ui.post(new Runnable() {
             @Override
             public void run() {
                 if (listener != null) {
-                    listener.onCameraError(message, fatal);
+                    listener.onCameraError(messageRes, fatal);
                 }
             }
         });
@@ -674,6 +846,15 @@ public final class CameraEngine {
             device.close();
             device = null;
         }
+        if (rawReader != null) {
+            rawReader.close();
+            rawReader = null;
+        }
+        for (Image image : pendingRawImages.values()) {
+            image.close();
+        }
+        pendingRawImages.clear();
+        pendingResults.clear();
         characteristics = null;
         opening = false;
     }
@@ -748,6 +929,42 @@ public final class CameraEngine {
     public static float evStep(CameraCharacteristics characteristics) {
         Rational step = characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
         return step != null ? step.floatValue() : 0f;
+    }
+
+    /** Whether the lens advertises RAW capture (REQUEST_AVAILABLE_CAPABILITIES_RAW). */
+    public static boolean supportsRaw(CameraCharacteristics characteristics) {
+        if (characteristics == null) {
+            return false;
+        }
+        return containsInt(characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES),
+                CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW);
+    }
+
+    private static Size largestSize(Size[] sizes) {
+        if (sizes == null || sizes.length == 0) {
+            return null;
+        }
+        Size best = sizes[0];
+        for (Size s : sizes) {
+            if ((long) s.getWidth() * s.getHeight() > (long) best.getWidth() * best.getHeight()) {
+                best = s;
+            }
+        }
+        return best;
+    }
+
+    /** Maps the sensor rotation to the EXIF orientation DngCreator expects, for a portrait-locked preview. */
+    private static int exifOrientation(int degrees) {
+        switch (degrees) {
+            case 90:
+                return ExifInterface.ORIENTATION_ROTATE_90;
+            case 180:
+                return ExifInterface.ORIENTATION_ROTATE_180;
+            case 270:
+                return ExifInterface.ORIENTATION_ROTATE_270;
+            default:
+                return ExifInterface.ORIENTATION_NORMAL;
+        }
     }
 
     private static boolean containsInt(int[] values, int needle) {

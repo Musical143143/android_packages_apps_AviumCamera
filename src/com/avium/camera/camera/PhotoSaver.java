@@ -15,15 +15,31 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Writes captured JPEG bytes into the shared media store using scoped storage.
+ * Writes captured images into the shared media store using scoped storage.
  *
  * Files are inserted with IS_PENDING set, so gallery apps never see a half-written image.
- * Failures remove the pending row instead of leaving an orphaned entry behind.
+ * A failed write removes the pending row instead of leaving an orphaned entry. Storage problems
+ * (no space, refused insert, unwritable file) surface as {@link StorageException} so the UI can
+ * say so specifically.
  */
 public final class PhotoSaver {
 
     private static final String TAG = "AviumSaver";
     public static final String RELATIVE_PATH = "DCIM/AviumCamera";
+    public static final String MIME_JPEG = "image/jpeg";
+    public static final String MIME_DNG = "image/x-adobe-dng";
+
+    /** Thrown when MediaStore cannot store the file, typically because storage is full. */
+    public static final class StorageException extends IOException {
+        public StorageException(String message) {
+            super(message);
+        }
+    }
+
+    /** Produces the file bytes. Runs on the save thread. */
+    public interface StreamWriter {
+        void write(OutputStream out) throws IOException;
+    }
 
     public interface Callback {
         void onSaved(Uri uri);
@@ -32,22 +48,35 @@ public final class PhotoSaver {
     }
 
     private final ContentResolver resolver;
-    private final ExecutorService io = Executors.newSingleThreadExecutor(new ThreadFactory());
+    private final ExecutorService io = Executors.newSingleThreadExecutor(new SaveThreadFactory());
 
     public PhotoSaver(ContentResolver resolver) {
         this.resolver = resolver;
     }
 
-    /** Saves asynchronously on a background thread. The callback runs on that thread. */
+    /** Saves already-encoded JPEG bytes. */
     public void save(final byte[] jpeg, final Callback callback) {
+        saveWith(MIME_JPEG, ".jpg", new StreamWriter() {
+            @Override
+            public void write(OutputStream out) throws IOException {
+                out.write(jpeg);
+            }
+        }, callback);
+    }
+
+    /**
+     * Saves a file of any image type. {@code writer} runs on the save thread and must be
+     * safe to run off the caller's thread. The callback runs on that thread too.
+     */
+    public void saveWith(final String mime, final String extension, final StreamWriter writer,
+                         final Callback callback) {
         io.execute(new Runnable() {
             @Override
             public void run() {
                 try {
-                    Uri uri = write(jpeg);
-                    callback.onSaved(uri);
+                    callback.onSaved(write(mime, extension, writer));
                 } catch (IOException | RuntimeException e) {
-                    Log.e(TAG, "Failed to save photo", e);
+                    Log.e(TAG, "Failed to save " + extension, e);
                     callback.onFailed(e);
                 }
             }
@@ -58,27 +87,27 @@ public final class PhotoSaver {
         io.shutdown();
     }
 
-    private Uri write(byte[] jpeg) throws IOException {
+    private Uri write(String mime, String extension, StreamWriter writer) throws IOException {
         String name = "AVIUM_" + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
-                .format(new Date()) + ".jpg";
+                .format(new Date()) + extension;
 
         ContentValues values = new ContentValues();
         values.put(MediaStore.Images.Media.DISPLAY_NAME, name);
-        values.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+        values.put(MediaStore.Images.Media.MIME_TYPE, mime);
         values.put(MediaStore.Images.Media.RELATIVE_PATH, RELATIVE_PATH);
         values.put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis());
         values.put(MediaStore.Images.Media.IS_PENDING, 1);
 
         Uri uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
         if (uri == null) {
-            throw new IOException("MediaStore refused to create the photo entry.");
+            throw new StorageException("MediaStore refused to create the file.");
         }
         try {
             try (OutputStream out = resolver.openOutputStream(uri)) {
                 if (out == null) {
-                    throw new IOException("Unable to open the photo for writing.");
+                    throw new StorageException("Unable to open the file for writing.");
                 }
-                out.write(jpeg);
+                writer.write(out);
                 out.flush();
             }
             ContentValues done = new ContentValues();
@@ -87,11 +116,15 @@ public final class PhotoSaver {
             return uri;
         } catch (IOException | RuntimeException e) {
             resolver.delete(uri, null, null);
-            throw e;
+            if (e instanceof StorageException) {
+                throw (StorageException) e;
+            }
+            // Most write failures on a full volume arrive as a generic IOException.
+            throw new StorageException("Could not write the file. Storage may be full.");
         }
     }
 
-    private static final class ThreadFactory implements java.util.concurrent.ThreadFactory {
+    private static final class SaveThreadFactory implements java.util.concurrent.ThreadFactory {
         @Override
         public Thread newThread(Runnable r) {
             Thread t = new Thread(r, "AviumPhotoSaver");
