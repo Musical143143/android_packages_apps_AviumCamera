@@ -48,6 +48,8 @@ public final class CameraCatalog {
         public final boolean supportsHdrScene;
         /** True when the lens offers the platform macro focus mode (close focusing). */
         public final boolean supportsMacro;
+        /** True when the lens advertises DEPTH_OUTPUT, the only hardware route to a true depth map. */
+        public final boolean supportsDepth;
         /** True when this lens is selected through CONTROL_ZOOM_RATIO on a logical camera. */
         public final boolean viaLogicalZoom;
         /** Exposure compensation index range and step (EV = index * evStep). */
@@ -58,7 +60,7 @@ public final class CameraCatalog {
         Lens(String cameraId, String physicalId, boolean front, float focal35mm,
              float zoomRatio, boolean hasFlash, int sensorOrientation,
              float minZoom, float maxZoom, boolean manualSensor,
-             boolean nightScene, boolean hdrScene, boolean macro, boolean viaLogicalZoom,
+             boolean nightScene, boolean hdrScene, boolean macro, boolean depth, boolean viaLogicalZoom,
              int evMin, int evMax, float evStep) {
             this.cameraId = cameraId;
             this.physicalId = physicalId;
@@ -73,6 +75,7 @@ public final class CameraCatalog {
             this.supportsNightScene = nightScene;
             this.supportsHdrScene = hdrScene;
             this.supportsMacro = macro;
+            this.supportsDepth = depth;
             this.viaLogicalZoom = viaLogicalZoom;
             this.evMin = evMin;
             this.evMax = evMax;
@@ -83,7 +86,7 @@ public final class CameraCatalog {
         Lens withZoomRatio(float ratio) {
             return new Lens(cameraId, physicalId, front, focal35mm, ratio, hasFlash,
                     sensorOrientation, minZoom, maxZoom, supportsManualSensor,
-                    supportsNightScene, supportsHdrScene, supportsMacro, viaLogicalZoom,
+                    supportsNightScene, supportsHdrScene, supportsMacro, supportsDepth, viaLogicalZoom,
                     evMin, evMax, evStep);
         }
 
@@ -258,6 +261,8 @@ public final class CameraCatalog {
         boolean macro = containsInt(c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES),
                 CameraMetadata.CONTROL_AF_MODE_MACRO);
 
+        boolean depth = hasCapability(c, CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_DEPTH_OUTPUT);
+
         int evMin = 0;
         int evMax = 0;
         float evStep = 0f;
@@ -273,7 +278,7 @@ public final class CameraCatalog {
 
         return new Lens(cameraId, physicalId, front, focal35, 1f, flash,
                 orientation != null ? orientation : 90, minZoom, maxZoom,
-                manual, night, hdr, macro, viaLogical, evMin, evMax, evStep);
+                manual, night, hdr, macro, depth, viaLogical, evMin, evMax, evStep);
     }
 
     /** Returns the first advertised focal length in millimetres, or 0 if none. */
