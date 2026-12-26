@@ -261,6 +261,15 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        // Under memory pressure, drop the decoded thumbnail; it reloads when the next photo is saved.
+        if (level >= TRIM_MEMORY_RUNNING_LOW && galleryThumbnail != null) {
+            galleryThumbnail.setImageDrawable(null);
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         engine.release();
         photoSaver.shutdown();
