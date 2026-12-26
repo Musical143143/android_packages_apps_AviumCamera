@@ -42,6 +42,7 @@
     <string name="settings_stabilize">Stabilize video by default</string>
     <string name="settings_filter">Default photo filter</string>
     <string name="settings_watermark">Watermark photos by default</string>
+    <string name="settings_face_tracking">Face tracking focus</string>
     <string name="settings_hdr">Default HDR</string>
     <string name="on_label">On</string>
     <string name="off_label">Off</string>

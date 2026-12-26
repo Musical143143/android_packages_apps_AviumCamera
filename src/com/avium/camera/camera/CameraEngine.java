@@ -28,6 +28,7 @@ import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.SystemClock;
 import android.os.Looper;
 import android.util.Log;
 import android.util.Range;
@@ -41,6 +42,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Owns the Camera2 pipeline: device lifecycle, the preview session, JPEG still capture,
@@ -165,6 +167,14 @@ public final class CameraEngine {
     private static final int ANALYSIS_BUFFERS = 3;
     private ImageReader analysisReader;
     private boolean analysisEnabled;
+    /** Set from the settings screen; detected faces steer the AF region. */
+    private volatile boolean faceTracking;
+    private final FaceTracker faceTracker = new FaceTracker();
+    private final AtomicBoolean faceBusy = new AtomicBoolean();
+    private static final int FACE_EVERY_N_FRAMES = 6;
+    private static final long FACE_REFOCUS_INTERVAL_MS = 1000L;
+    private int faceFrameCounter;
+    private long lastFaceFocusMs;
     private final int[] histogram = new int[256];
     private final int[][] analysisBuffers = new int[ANALYSIS_BUFFERS][];
     private int analysisIndex;
@@ -489,6 +499,23 @@ public final class CameraEngine {
      * Sets the HDR behaviour. The analysis stream is needed for AUTO, so switching into or out of
      * AUTO rebuilds the session when the stream's presence changes.
      */
+    /** Enables face-driven autofocus. Runs only on the analysis stream, so it costs nothing when off. */
+    public void setFaceTracking(final boolean enabled) {
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                boolean before = wantsAnalysis();
+                faceTracking = enabled;
+                if (!enabled) {
+                    faceTracker.release();
+                }
+                if (before != wantsAnalysis() && started && device != null && activeRecorder == null) {
+                    rebuildSession();
+                }
+            }
+        });
+    }
+
     public void setHdr(final HdrSetting setting) {
         bg.post(new Runnable() {
             @Override
@@ -1032,7 +1059,8 @@ public final class CameraEngine {
 
     /** Whether the analysis stream must run: for the overlays, or to measure the scene for AUTO HDR. */
     private boolean wantsAnalysis() {
-        return analysisEnabled || (hdrSetting == HdrSetting.AUTO && lens != null && lens.supportsHdrScene);
+        return analysisEnabled || faceTracking
+                || (hdrSetting == HdrSetting.AUTO && lens != null && lens.supportsHdrScene);
     }
 
     /**
@@ -1370,6 +1398,7 @@ public final class CameraEngine {
                             }
                         }
                         updateAutoHdr(histogram, w * h);
+                        maybeTrackFaces(image, w, h);
                         final int[] frame = out;
                         final int[] bins = histogram.clone();
                         analysisIndex = (analysisIndex + 1) % ANALYSIS_BUFFERS;
@@ -1560,6 +1589,45 @@ public final class CameraEngine {
      * JPEG/DNG orientation for the current lens and display rotation. Back cameras subtract the
      * display rotation; front cameras add it, because their frame is mirrored.
      */
+    /**
+     * Copies a throttled luma frame and runs face detection off the analysis thread.
+     * Must be called while the image is still open.
+     */
+    private void maybeTrackFaces(Image image, int w, int h) {
+        if (!faceTracking || faceBusy.get()) {
+            return;
+        }
+        if (++faceFrameCounter % FACE_EVERY_N_FRAMES != 0) {
+            return;
+        }
+        Image.Plane plane = image.getPlanes()[0];
+        ByteBuffer buf = plane.getBuffer();
+        int stride = plane.getRowStride();
+        final byte[] copy = new byte[w * h];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                copy[y * w + x] = buf.get(y * stride + x);
+            }
+        }
+        final int rotation = jpegOrientation();
+        faceBusy.set(true);
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    float[] c = faceTracking ? faceTracker.detect(copy, w, h, rotation) : null;
+                    long now = SystemClock.uptimeMillis();
+                    if (c != null && now - lastFaceFocusMs >= FACE_REFOCUS_INTERVAL_MS) {
+                        lastFaceFocusMs = now;
+                        triggerFocus(c[0], c[1]);
+                    }
+                } finally {
+                    faceBusy.set(false);
+                }
+            }
+        });
+    }
+
     private int jpegOrientation() {
         if (lens == null) {
             return 0;

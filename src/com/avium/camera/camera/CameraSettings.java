@@ -18,6 +18,7 @@ public final class CameraSettings {
     private static final String KEY_WATERMARK = "photo_watermark";
     private static final String KEY_HDR = "photo_hdr";
     private static final String KEY_THEME = "theme";
+    private static final String KEY_FACE_TRACKING = "face_tracking";
 
     /** Theme choice for the settings screen. The camera screen is always dark. */
     public enum Theme {
@@ -83,6 +84,14 @@ public final class CameraSettings {
 
     public void setWatermark(boolean on) {
         prefs.edit().putBoolean(KEY_WATERMARK, on).apply();
+    }
+
+    public boolean faceTracking() {
+        return prefs.getBoolean(KEY_FACE_TRACKING, false);
+    }
+
+    public void setFaceTracking(boolean on) {
+        prefs.edit().putBoolean(KEY_FACE_TRACKING, on).apply();
     }
 
     public HdrSetting hdr() {

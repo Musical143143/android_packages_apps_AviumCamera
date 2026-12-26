@@ -898,6 +898,9 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         photoFilter = settings.photoFilter();
         watermarkOn = settings.watermark();
         hdrSetting = settings.hdr();
+        if (engine != null) {
+            engine.setFaceTracking(settings.faceTracking());
+        }
     }
 
     /** Offers only the modes the current lens can run. */
