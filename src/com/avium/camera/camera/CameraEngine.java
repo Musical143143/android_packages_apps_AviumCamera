@@ -169,6 +169,13 @@ public final class CameraEngine {
     private boolean analysisEnabled;
     /** Set from the settings screen; detected faces steer the AF region. */
     private volatile boolean faceTracking;
+    /** When on, analysis frames are scanned for QR codes and each new code is reported once. */
+    private volatile boolean qrScanning;
+    private volatile QrListener qrListener;
+    private final AtomicBoolean qrBusy = new AtomicBoolean();
+    private int qrFrameCounter;
+    private String lastQrText;
+    private static final int QR_EVERY_N_FRAMES = 10;
     private final FaceTracker faceTracker = new FaceTracker();
     private final AtomicBoolean faceBusy = new AtomicBoolean();
     private static final int FACE_EVERY_N_FRAMES = 6;
@@ -500,6 +507,30 @@ public final class CameraEngine {
      * AUTO rebuilds the session when the stream's presence changes.
      */
     /** Enables face-driven autofocus. Runs only on the analysis stream, so it costs nothing when off. */
+    /** Receives decoded QR text on the UI thread. Called once per distinct code while it stays in view. */
+    public interface QrListener {
+        void onQrDecoded(String text);
+    }
+
+    public void setQrListener(QrListener listener) {
+        qrListener = listener;
+    }
+
+    /** Enables QR scanning on the analysis stream. */
+    public void setQrScanning(final boolean enabled) {
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                boolean before = wantsAnalysis();
+                qrScanning = enabled;
+                lastQrText = null;
+                if (before != wantsAnalysis() && started && device != null && activeRecorder == null) {
+                    rebuildSession();
+                }
+            }
+        });
+    }
+
     public void setFaceTracking(final boolean enabled) {
         bg.post(new Runnable() {
             @Override
@@ -1059,7 +1090,7 @@ public final class CameraEngine {
 
     /** Whether the analysis stream must run: for the overlays, or to measure the scene for AUTO HDR. */
     private boolean wantsAnalysis() {
-        return analysisEnabled || faceTracking
+        return analysisEnabled || faceTracking || qrScanning
                 || (hdrSetting == HdrSetting.AUTO && lens != null && lens.supportsHdrScene);
     }
 
@@ -1399,6 +1430,7 @@ public final class CameraEngine {
                         }
                         updateAutoHdr(histogram, w * h);
                         maybeTrackFaces(image, w, h);
+                        maybeScanQr(image, w, h);
                         final int[] frame = out;
                         final int[] bins = histogram.clone();
                         analysisIndex = (analysisIndex + 1) % ANALYSIS_BUFFERS;
@@ -1589,6 +1621,53 @@ public final class CameraEngine {
      * JPEG/DNG orientation for the current lens and display rotation. Back cameras subtract the
      * display rotation; front cameras add it, because their frame is mirrored.
      */
+    /** Copies a throttled luma frame and decodes it off the analysis thread; must run while the image is open. */
+    private void maybeScanQr(Image image, int w, int h) {
+        if (!qrScanning || qrBusy.get() || ++qrFrameCounter % QR_EVERY_N_FRAMES != 0) {
+            return;
+        }
+        Image.Plane plane = image.getPlanes()[0];
+        ByteBuffer buf = plane.getBuffer();
+        int stride = plane.getRowStride();
+        final byte[] copy = new byte[w * h];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                copy[y * w + x] = buf.get(y * stride + x);
+            }
+        }
+        qrBusy.set(true);
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (!qrScanning) {
+                        return;
+                    }
+                    String text = QrDecoder.decode(copy, w, h);
+                    if (text == null) {
+                        lastQrText = null;
+                        return;
+                    }
+                    if (text.equals(lastQrText)) {
+                        return;
+                    }
+                    lastQrText = text;
+                    final QrListener target = qrListener;
+                    if (target != null) {
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                target.onQrDecoded(text);
+                            }
+                        });
+                    }
+                } finally {
+                    qrBusy.set(false);
+                }
+            }
+        });
+    }
+
     /**
      * Copies a throttled luma frame and runs face detection off the analysis thread.
      * Must be called while the image is still open.

@@ -19,6 +19,7 @@ public final class CameraSettings {
     private static final String KEY_HDR = "photo_hdr";
     private static final String KEY_THEME = "theme";
     private static final String KEY_FACE_TRACKING = "face_tracking";
+    private static final String KEY_QR = "qr_scan";
 
     /** Theme choice for the settings screen. The camera screen is always dark. */
     public enum Theme {
@@ -84,6 +85,14 @@ public final class CameraSettings {
 
     public void setWatermark(boolean on) {
         prefs.edit().putBoolean(KEY_WATERMARK, on).apply();
+    }
+
+    public boolean qrScan() {
+        return prefs.getBoolean(KEY_QR, false);
+    }
+
+    public void setQrScan(boolean on) {
+        prefs.edit().putBoolean(KEY_QR, on).apply();
     }
 
     public boolean faceTracking() {

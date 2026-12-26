@@ -144,6 +144,17 @@ public final class SettingsActivity extends Activity {
                 settings.setWatermark(!settings.watermark());
             }
         });
+        rows.add(new Row(R.string.settings_qr_scan) {
+            @Override
+            String value() {
+                return getString(settings.qrScan() ? R.string.on_label : R.string.off_label);
+            }
+
+            @Override
+            void cycle() {
+                settings.setQrScan(!settings.qrScan());
+            }
+        });
         rows.add(new Row(R.string.settings_face_tracking) {
             @Override
             String value() {

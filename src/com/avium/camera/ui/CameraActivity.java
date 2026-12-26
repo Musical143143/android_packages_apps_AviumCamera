@@ -201,6 +201,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         settings = new CameraSettings(this);
         loadDefaults();
         engine.setListener(this);
+        engine.setQrListener(this::onQrDecoded);
         background = Executors.newSingleThreadExecutor();
 
         setupWindowInsets();
@@ -890,6 +891,22 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     }
 
     /** Reads the saved capture defaults into the controls. Called at launch and on return. */
+    /** A QR code came into view: copy its text to the clipboard and say so. Nothing is opened automatically. */
+    private void onQrDecoded(String text) {
+        try {
+            android.content.ClipboardManager clipboard =
+                    (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("QR", text));
+            }
+            String shown = text.length() > 60 ? text.substring(0, 60) + "…" : text;
+            android.widget.Toast.makeText(this, getString(R.string.qr_copied, shown),
+                    android.widget.Toast.LENGTH_LONG).show();
+        } catch (RuntimeException ignored) {
+            // Clipboard or toast unavailable (e.g. activity finishing); the scan result is not critical.
+        }
+    }
+
     private void loadDefaults() {
         videoQualityChoice = settings.videoQuality();
         videoFpsChoice = settings.videoFps();
@@ -900,6 +917,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         hdrSetting = settings.hdr();
         if (engine != null) {
             engine.setFaceTracking(settings.faceTracking());
+            engine.setQrScanning(settings.qrScan());
         }
     }
 

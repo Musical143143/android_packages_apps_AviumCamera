@@ -43,6 +43,8 @@
     <string name="settings_filter">Default photo filter</string>
     <string name="settings_watermark">Watermark photos by default</string>
     <string name="settings_face_tracking">Face tracking focus</string>
+    <string name="settings_qr_scan">Scan QR codes</string>
+    <string name="qr_copied">QR copied: %1$s</string>
     <string name="settings_hdr">Default HDR</string>
     <string name="on_label">On</string>
     <string name="off_label">Off</string>
