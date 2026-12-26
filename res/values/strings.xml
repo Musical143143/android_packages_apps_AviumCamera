@@ -43,6 +43,11 @@
     <string name="settings_filter">Default photo filter</string>
     <string name="settings_watermark">Watermark photos by default</string>
     <string name="mode_portrait">Portrait (est.)</string>
+    <string name="mode_panorama">Panorama</string>
+    <string name="panorama_start">Sweep slowly across the scene, then tap the shutter to finish</string>
+    <string name="panorama_frames">Panorama: %1$d frames</string>
+    <string name="panorama_saved">Panorama saved</string>
+    <string name="panorama_failed">Panorama not saved. Sweep more slowly over a textured scene</string>
     <string name="settings_face_tracking">Face tracking focus</string>
     <string name="settings_qr_scan">Scan QR codes</string>
     <string name="qr_copied">QR copied: %1$s</string>

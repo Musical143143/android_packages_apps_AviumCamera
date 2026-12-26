@@ -5,6 +5,7 @@ import android.Manifest;
 import com.avium.camera.R;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
@@ -36,6 +37,8 @@ import android.util.Rational;
 import android.util.Size;
 import android.view.Surface;
 
+import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -178,6 +181,16 @@ public final class CameraEngine {
     private int qrFrameCounter;
     private String lastQrText;
     private static final int QR_EVERY_N_FRAMES = 10;
+
+    // Panorama: while a sweep is active, every few analysis frames are converted to a small
+    // colour image and registered against the previous accepted frame on the background thread.
+    private static final int PANORAMA_WIDTH = 240;
+    private static final int PANORAMA_EVERY_N_FRAMES = 3;
+    private volatile PanoramaListener panoramaListener;
+    private boolean panoramaActive;
+    private PanoramaStitcher panorama;
+    private int panoramaFrameCounter;
+    private final AtomicBoolean panoramaBusy = new AtomicBoolean();
     private final FaceTracker faceTracker = new FaceTracker();
     private final AtomicBoolean faceBusy = new AtomicBoolean();
     private static final int FACE_EVERY_N_FRAMES = 6;
@@ -333,6 +346,10 @@ public final class CameraEngine {
                 }
                 if (mode != CameraMode.PORTRAIT) {
                     lastFace = null;
+                }
+                if (mode != CameraMode.PANORAMA) {
+                    panoramaActive = false;
+                    panorama = null;
                 }
                 if (before != wantsAnalysis() && started && device != null && activeRecorder == null) {
                     rebuildSession();
@@ -588,7 +605,11 @@ public final class CameraEngine {
         bg.post(new Runnable() {
             @Override
             public void run() {
-                captureStill();
+                if (mode == CameraMode.PANORAMA) {
+                    togglePanorama();
+                } else {
+                    captureStill();
+                }
             }
         });
     }
@@ -1101,6 +1122,7 @@ public final class CameraEngine {
     /** Whether the analysis stream must run: for the overlays, or to measure the scene for AUTO HDR. */
     private boolean wantsAnalysis() {
         return analysisEnabled || faceTracking || qrScanning || mode == CameraMode.PORTRAIT
+                || mode == CameraMode.PANORAMA
                 || (hdrSetting == HdrSetting.AUTO && lens != null && lens.supportsHdrScene);
     }
 
@@ -1442,6 +1464,7 @@ public final class CameraEngine {
                         updateAutoHdr(histogram, w * h);
                         maybeTrackFaces(image, w, h);
                         maybeScanQr(image, w, h);
+                        maybeAddPanoramaFrame(image, w, h);
                         final int[] frame = out;
                         final int[] bins = histogram.clone();
                         analysisIndex = (analysisIndex + 1) % ANALYSIS_BUFFERS;
@@ -1633,6 +1656,149 @@ public final class CameraEngine {
      * display rotation; front cameras add it, because their frame is mirrored.
      */
     /** Copies a throttled luma frame and decodes it off the analysis thread; must run while the image is open. */
+    /** Receives panorama progress and the final result on the UI thread. */
+    public interface PanoramaListener {
+        /** Sent when a sweep starts or stops, and each time a frame is accepted. */
+        void onPanoramaProgress(boolean sweeping, int frames);
+
+        /** Sent once the stitched image is saved, or when it could not be built. */
+        void onPanoramaResult(boolean saved, int frames);
+    }
+
+    public void setPanoramaListener(PanoramaListener listener) {
+        panoramaListener = listener;
+    }
+
+    /** Shutter in Panorama mode: the first press starts a sweep, the second stitches and saves. */
+    private void togglePanorama() {
+        if (!panoramaActive) {
+            panorama = new PanoramaStitcher();
+            panoramaActive = true;
+            panoramaFrameCounter = 0;
+            notifyPanorama(true, 0);
+            return;
+        }
+        panoramaActive = false;
+        final PanoramaStitcher finished = panorama;
+        panorama = null;
+        final int frames = finished == null ? 0 : finished.frameCount();
+        PanoramaStitcher.Result result = frames < 2 ? null : finished.render();
+        if (result == null) {
+            notifyPanoramaResult(false, frames);
+            return;
+        }
+        final Bitmap bitmap = Bitmap.createBitmap(result.argb, result.width, result.height,
+                Bitmap.Config.ARGB_8888);
+        photoSaver.saveWith(PhotoSaver.MIME_JPEG, ".jpg", new PhotoSaver.StreamWriter() {
+            @Override
+            public void write(OutputStream out) throws IOException {
+                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)) {
+                    throw new IOException("Panorama JPEG encode failed");
+                }
+            }
+        }, new PhotoSaver.Callback() {
+            @Override
+            public void onSaved(Uri uri) {
+                bitmap.recycle();
+                notifyPanoramaResult(true, frames);
+            }
+
+            @Override
+            public void onFailed(Exception e) {
+                bitmap.recycle();
+                notifyPanoramaResult(false, frames);
+            }
+        });
+    }
+
+    /**
+     * Converts a throttled analysis frame to a small colour image (nearest sampling of Y, U and V)
+     * and queues it for registration. Must be called while the image is still open.
+     */
+    private void maybeAddPanoramaFrame(Image image, int w, int h) {
+        if (!panoramaActive || panoramaBusy.get() || ++panoramaFrameCounter % PANORAMA_EVERY_N_FRAMES != 0) {
+            return;
+        }
+        int tw = Math.min(PANORAMA_WIDTH, w);
+        int step = Math.max(1, w / tw);
+        int th = h / step;
+        if (tw <= 0 || th <= 0) {
+            return;
+        }
+        Image.Plane[] planes = image.getPlanes();
+        ByteBuffer yBuf = planes[0].getBuffer();
+        int yStride = planes[0].getRowStride();
+        ByteBuffer uBuf = planes[1].getBuffer();
+        int uStride = planes[1].getRowStride();
+        int uPix = planes[1].getPixelStride();
+        ByteBuffer vBuf = planes[2].getBuffer();
+        int vStride = planes[2].getRowStride();
+        int vPix = planes[2].getPixelStride();
+        final int[] argb = new int[tw * th];
+        for (int oy = 0; oy < th; oy++) {
+            int sy = oy * step;
+            for (int ox = 0; ox < tw; ox++) {
+                int sx = ox * step;
+                int y = yBuf.get(sy * yStride + sx) & 0xFF;
+                int u = (uBuf.get((sy >> 1) * uStride + (sx >> 1) * uPix) & 0xFF) - 128;
+                int v = (vBuf.get((sy >> 1) * vStride + (sx >> 1) * vPix) & 0xFF) - 128;
+                int r = clamp8(y + ((1436 * v) >> 10));
+                int g = clamp8(y - ((352 * u + 731 * v) >> 10));
+                int b = clamp8(y + ((1814 * u) >> 10));
+                argb[oy * tw + ox] = 0xFF000000 | (r << 16) | (g << 8) | b;
+            }
+        }
+        final int fw = tw;
+        final int fh = th;
+        panoramaBusy.set(true);
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    PanoramaStitcher p = panorama;
+                    if (!panoramaActive || p == null) {
+                        return;
+                    }
+                    if (p.addFrame(argb, fw, fh)) {
+                        notifyPanorama(true, p.frameCount());
+                    }
+                } finally {
+                    panoramaBusy.set(false);
+                }
+            }
+        });
+    }
+
+    private static int clamp8(int v) {
+        return v < 0 ? 0 : (v > 255 ? 255 : v);
+    }
+
+    private void notifyPanorama(final boolean sweeping, final int frames) {
+        final PanoramaListener target = panoramaListener;
+        if (target == null) {
+            return;
+        }
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                target.onPanoramaProgress(sweeping, frames);
+            }
+        });
+    }
+
+    private void notifyPanoramaResult(final boolean saved, final int frames) {
+        final PanoramaListener target = panoramaListener;
+        if (target == null) {
+            return;
+        }
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                target.onPanoramaResult(saved, frames);
+            }
+        });
+    }
+
     private void maybeScanQr(Image image, int w, int h) {
         if (!qrScanning || qrBusy.get() || ++qrFrameCounter % QR_EVERY_N_FRAMES != 0) {
             return;

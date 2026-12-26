@@ -36,6 +36,12 @@ public enum CameraMode {
     PORTRAIT(R.string.mode_portrait, CameraMetadata.CONTROL_SCENE_MODE_DISABLED),
 
     /**
+     * Panorama: the shutter starts a hand sweep and the next press stitches the frames
+     * into one wide JPEG. Translation-only registration; see PanoramaStitcher.
+     */
+    PANORAMA(R.string.mode_panorama, CameraMetadata.CONTROL_SCENE_MODE_DISABLED),
+
+    /**
      * Video. The shutter records instead of capturing a still. No scene mode: scene modes
      * are not defined for recording sessions.
      */
@@ -61,6 +67,7 @@ public enum CameraMode {
             case BURST:
             case DOCUMENT:
             case PORTRAIT:
+            case PANORAMA:
             case VIDEO:
             default:
                 return true;

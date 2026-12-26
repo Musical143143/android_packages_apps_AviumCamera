@@ -59,7 +59,8 @@ import java.util.concurrent.Executors;
  * Camera discovery runs off the main thread and the preview starts as soon as the preview
  * surface and the camera are both ready. The camera is released in onStop so other apps can use it.
  */
-public final class CameraActivity extends Activity implements CameraEngine.Listener {
+public final class CameraActivity extends Activity implements CameraEngine.Listener,
+        CameraEngine.PanoramaListener {
 
     private static final int REQUEST_PERMISSIONS = 42;
     private static final int REQUEST_AUDIO = 43;
@@ -202,6 +203,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         loadDefaults();
         engine.setListener(this);
         engine.setQrListener(this::onQrDecoded);
+        engine.setPanoramaListener(this);
         background = Executors.newSingleThreadExecutor();
 
         setupWindowInsets();
@@ -891,6 +893,37 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     }
 
     /** Reads the saved capture defaults into the controls. Called at launch and on return. */
+    /** Panorama sweep started or a frame was accepted. Toasts only at the start and every fifth frame. */
+    @Override
+    public void onPanoramaProgress(boolean sweeping, int frames) {
+        if (!sweeping) {
+            return;
+        }
+        try {
+            if (frames == 0) {
+                android.widget.Toast.makeText(this, R.string.panorama_start,
+                        android.widget.Toast.LENGTH_LONG).show();
+            } else if (frames % 5 == 0) {
+                android.widget.Toast.makeText(this, getString(R.string.panorama_frames, frames),
+                        android.widget.Toast.LENGTH_SHORT).show();
+            }
+        } catch (RuntimeException ignored) {
+            // Toast unavailable while the activity is finishing; the sweep continues regardless.
+        }
+    }
+
+    /** The stitched panorama was saved, or could not be built from the sweep. */
+    @Override
+    public void onPanoramaResult(boolean saved, int frames) {
+        try {
+            android.widget.Toast.makeText(this,
+                    saved ? R.string.panorama_saved : R.string.panorama_failed,
+                    android.widget.Toast.LENGTH_LONG).show();
+        } catch (RuntimeException ignored) {
+            // Toast unavailable while the activity is finishing; the file, if saved, is already in MediaStore.
+        }
+    }
+
     /** A QR code came into view: copy its text to the clipboard and say so. Nothing is opened automatically. */
     private void onQrDecoded(String text) {
         try {
