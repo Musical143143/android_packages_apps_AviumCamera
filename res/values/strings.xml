@@ -30,6 +30,9 @@
     <string name="pro_label">PRO</string>
     <string name="pro_mode">Pro controls</string>
     <string name="mode_video">Video</string>
+    <string name="hdr_off">HDR off</string>
+    <string name="hdr_auto">HDR auto</string>
+    <string name="hdr_on">HDR on</string>
     <string name="record_start">Start recording</string>
     <string name="record_stop">Stop recording</string>
     <string name="record_pause">Pause recording</string>

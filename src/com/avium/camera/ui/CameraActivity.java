@@ -31,6 +31,7 @@ import com.avium.camera.R;
 import com.avium.camera.camera.CameraCatalog;
 import com.avium.camera.camera.CameraEngine;
 import com.avium.camera.camera.CameraMode;
+import com.avium.camera.camera.HdrSetting;
 import com.avium.camera.camera.PhotoSaver;
 import com.avium.camera.camera.ProSettings;
 import com.avium.camera.camera.VideoRecorder;
@@ -97,6 +98,8 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
     private TextView videoAudio;
     private TextView videoStabilize;
     private ObjectAnimator dotPulse;
+    private TextView hdrToggle;
+    private HdrSetting hdrSetting = HdrSetting.OFF;
     private boolean recordingActive;
     private boolean recordingPaused;
     private boolean recordingStopping;
@@ -162,6 +165,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         shutter = findViewById(R.id.shutter);
         topBar = findViewById(R.id.top_bar);
         controls = findViewById(R.id.controls);
+        hdrToggle = findViewById(R.id.hdr_toggle);
         recordStatus = findViewById(R.id.record_status);
         recordDot = findViewById(R.id.record_dot);
         recordTimer = findViewById(R.id.record_timer);
@@ -449,6 +453,12 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
             }
         });
 
+        hdrToggle.setOnClickListener(v -> {
+            hdrSetting = hdrSetting.next();
+            engine.setHdr(hdrSetting);
+            updateHdrToggle();
+        });
+
         rawToggle.setOnClickListener(v -> {
             rawOn = !rawOn;
             engine.setRawEnabled(rawOn);
@@ -576,7 +586,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
 
     /** Dims and disables the controls that cannot change while a take is running. */
     private void setRecordingLocked(boolean locked) {
-        View[] lockable = {lensSelector, modeSelector, switchButton, flashButton, proToggle, rawToggle};
+        View[] lockable = {lensSelector, modeSelector, switchButton, flashButton, proToggle, rawToggle, hdrToggle};
         for (View v : lockable) {
             v.setEnabled(!locked);
             v.setAlpha(locked ? 0.4f : 1f);
@@ -588,6 +598,34 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         boolean video = mode == CameraMode.VIDEO;
         shutter.setVideoMode(video);
         videoOptions.setVisibility(video && !recordingActive ? View.VISIBLE : View.GONE);
+        boolean hdrAvailable = mode == CameraMode.PHOTO && currentLens != null
+                && currentLens.supportsHdrScene && !recordingActive;
+        hdrToggle.setVisibility(hdrAvailable ? View.VISIBLE : View.GONE);
+        if (currentLens != null && !currentLens.supportsHdrScene && hdrSetting != HdrSetting.OFF) {
+            hdrSetting = HdrSetting.OFF;
+            engine.setHdr(hdrSetting);
+        }
+        updateHdrToggle();
+    }
+
+    private void updateHdrToggle() {
+        int label;
+        switch (hdrSetting) {
+            case AUTO:
+                label = R.string.hdr_auto;
+                break;
+            case ON:
+                label = R.string.hdr_on;
+                break;
+            case OFF:
+            default:
+                label = R.string.hdr_off;
+                break;
+        }
+        hdrToggle.setText(label);
+        hdrToggle.setTextColor(getColor(hdrSetting == HdrSetting.OFF
+                ? R.color.label_secondary : R.color.accent));
+        hdrToggle.setSelected(hdrSetting != HdrSetting.OFF);
     }
 
     private void updateRecordTimer(long seconds) {

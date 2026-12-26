@@ -125,6 +125,20 @@
             android:textSize="@dimen/label_size" />
 
         <TextView
+            android:id="@+id/hdr_toggle"
+            android:layout_width="wrap_content"
+            android:layout_height="@dimen/side_button_size"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/glass_pill"
+            android:gravity="center"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:text="@string/hdr_off"
+            android:textColor="@color/label_secondary"
+            android:textSize="@dimen/label_size"
+            android:visibility="gone" />
+
+        <TextView
             android:id="@+id/raw_toggle"
             android:layout_width="wrap_content"
             android:layout_height="@dimen/side_button_size"

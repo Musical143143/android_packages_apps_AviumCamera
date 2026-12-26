@@ -140,6 +140,15 @@ public final class CameraEngine {
     private VideoRecorder pendingRecorderStop;
     private static final long SESSION_CLOSE_TIMEOUT_MS = 1500;
 
+    // HDR. AUTO needs the analysis stream to measure the scene, so it counts as wanting analysis.
+    private HdrSetting hdrSetting = HdrSetting.OFF;
+    private boolean autoHdrActive;
+    /** Share of pixels at the darkest and brightest luma that mark a high-contrast frame. */
+    private static final float AUTO_HDR_SHADOW_SHARE = 0.10f;
+    private static final float AUTO_HDR_HIGHLIGHT_SHARE = 0.03f;
+    private static final int AUTO_HDR_SHADOW_BIN = 16;
+    private static final int AUTO_HDR_HIGHLIGHT_BIN = 240;
+
     // Analysis stream: a small YUV preview copy used for the histogram and zebra overlay.
     // Enabled only while the Pro overlays are on, because it costs a stream and CPU time.
     private static final int ANALYSIS_TARGET_WIDTH = 320;
@@ -458,6 +467,26 @@ public final class CameraEngine {
         });
     }
 
+    /**
+     * Sets the HDR behaviour. The analysis stream is needed for AUTO, so switching into or out of
+     * AUTO rebuilds the session when the stream's presence changes.
+     */
+    public void setHdr(final HdrSetting setting) {
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                boolean before = wantsAnalysis();
+                hdrSetting = setting;
+                autoHdrActive = false;
+                if (before != wantsAnalysis() && started && device != null && activeRecorder == null) {
+                    rebuildSession();
+                } else {
+                    applyRepeating();
+                }
+            }
+        });
+    }
+
     /** Stops the current recording, finalizes the file, and restores the photo preview session. */
     public void stopRecording() {
         bg.post(new Runnable() {
@@ -638,7 +667,7 @@ public final class CameraEngine {
                 rawReader = null;
             }
 
-            Size analysis = analysisEnabled
+            Size analysis = wantsAnalysis()
                     ? chooseAnalysisSize(map.getOutputSizes(ImageFormat.YUV_420_888)) : null;
             if (analysis != null) {
                 if (analysisReader == null || analysisReader.getWidth() != analysis.getWidth()
@@ -913,10 +942,11 @@ public final class CameraEngine {
     private void applyCommon(CaptureRequest.Builder builder) {
         int[] available = characteristics.get(CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES);
         // Scene modes ignore manual sensor and focus settings, so Pro settings turn them off.
-        if (!pro.overridesSceneMode() && mode.sceneMode != CameraMetadata.CONTROL_SCENE_MODE_DISABLED
-                && containsInt(available, mode.sceneMode)) {
+        int scene = effectiveSceneMode();
+        if (!pro.overridesSceneMode() && scene != CameraMetadata.CONTROL_SCENE_MODE_DISABLED
+                && containsInt(available, scene)) {
             builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_USE_SCENE_MODE);
-            builder.set(CaptureRequest.CONTROL_SCENE_MODE, mode.sceneMode);
+            builder.set(CaptureRequest.CONTROL_SCENE_MODE, scene);
         } else {
             builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         }
@@ -950,6 +980,44 @@ public final class CameraEngine {
 
         // Last, so manual values override the automatic defaults above.
         pro.apply(builder, characteristics);
+    }
+
+    /** Scene mode for the current mode, with HDR applied to photos when the setting asks for it. */
+    private int effectiveSceneMode() {
+        boolean hdrWanted = hdrSetting == HdrSetting.ON
+                || (hdrSetting == HdrSetting.AUTO && autoHdrActive);
+        if (mode == CameraMode.PHOTO && hdrWanted && lens != null && lens.supportsHdrScene) {
+            return CameraMetadata.CONTROL_SCENE_MODE_HDR;
+        }
+        return mode.sceneMode;
+    }
+
+    /** Whether the analysis stream must run: for the overlays, or to measure the scene for AUTO HDR. */
+    private boolean wantsAnalysis() {
+        return analysisEnabled || (hdrSetting == HdrSetting.AUTO && lens != null && lens.supportsHdrScene);
+    }
+
+    /**
+     * Auto HDR: turns the HDR scene on while the frame has both clipped shadows and clipped
+     * highlights. Runs on the background thread for each analysed frame.
+     */
+    private void updateAutoHdr(int[] luma, int total) {
+        if (hdrSetting != HdrSetting.AUTO || lens == null || !lens.supportsHdrScene || total <= 0) {
+            return;
+        }
+        long dark = 0;
+        for (int i = 0; i < AUTO_HDR_SHADOW_BIN; i++) {
+            dark += luma[i];
+        }
+        long bright = 0;
+        for (int i = AUTO_HDR_HIGHLIGHT_BIN; i < luma.length; i++) {
+            bright += luma[i];
+        }
+        boolean wanted = dark > AUTO_HDR_SHADOW_SHARE * total && bright > AUTO_HDR_HIGHLIGHT_SHARE * total;
+        if (wanted != autoHdrActive) {
+            autoHdrActive = wanted;
+            applyRepeating();
+        }
     }
 
     private void setZoomInternal(float requested) {
@@ -1214,6 +1282,7 @@ public final class CameraEngine {
                                 out[outBase + x] = stripe ? ZEBRA_COLOR : 0;
                             }
                         }
+                        updateAutoHdr(histogram, w * h);
                         final int[] frame = out;
                         final int[] bins = histogram.clone();
                         analysisIndex = (analysisIndex + 1) % ANALYSIS_BUFFERS;
