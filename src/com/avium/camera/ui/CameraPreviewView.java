@@ -22,6 +22,7 @@ public final class CameraPreviewView extends TextureView {
     private int bufferHeight;
     private int sensorOrientation = 90;
     private boolean mirrored;
+    private int displayRotation;
 
     public CameraPreviewView(Context context, AttributeSet attrs) {
         super(context, attrs);
@@ -33,6 +34,12 @@ public final class CameraPreviewView extends TextureView {
         bufferHeight = height;
         sensorOrientation = orientation;
         mirrored = front;
+        updateTransform();
+    }
+
+    /** Called when the device rotates. Recomputes the transform for the new orientation. */
+    public void setDisplayRotation(int degrees) {
+        displayRotation = degrees;
         updateTransform();
     }
 
@@ -48,16 +55,21 @@ public final class CameraPreviewView extends TextureView {
         if (vw == 0 || vh == 0 || bufferWidth == 0 || bufferHeight == 0) {
             return;
         }
-        // After rotating by the sensor orientation the upright frame is bufferHeight x bufferWidth
-        // (for 90/270). Cover the view so the preview fills it.
-        boolean quarterTurn = sensorOrientation % 180 != 0;
+        // Rotation that makes the frame upright on screen. Back cameras subtract the display
+        // rotation, front cameras add it, matching the JPEG orientation the engine requests.
+        int rotation = mirrored
+                ? (sensorOrientation + displayRotation) % 360
+                : ((sensorOrientation - displayRotation) % 360 + 360) % 360;
+        // After rotating, the upright frame is swapped when the turn is a quarter or three quarters.
+        // Cover the view so the preview fills it.
+        boolean quarterTurn = rotation % 180 != 0;
         float uprightW = quarterTurn ? bufferHeight : bufferWidth;
         float uprightH = quarterTurn ? bufferWidth : bufferHeight;
         float scale = Math.max(vw / uprightW, vh / uprightH);
 
         transform.reset();
         transform.postTranslate(-bufferWidth / 2f, -bufferHeight / 2f);
-        transform.postRotate(sensorOrientation);
+        transform.postRotate(rotation);
         transform.postScale(scale, scale);
         if (mirrored) {
             transform.postScale(-1f, 1f);

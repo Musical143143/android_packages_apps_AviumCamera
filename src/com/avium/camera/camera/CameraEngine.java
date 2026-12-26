@@ -115,6 +115,8 @@ public final class CameraEngine {
     private static final int PENDING_LIMIT = 4;
     private ImageReader rawReader;
     private boolean rawEnabled;
+    /** Current display rotation in degrees (0, 90, 180, 270). Read on the background thread. */
+    private int displayRotation;
     private final Map<Long, Image> pendingRawImages = new LinkedHashMap<>();
     private final Map<Long, TotalCaptureResult> pendingResults = new LinkedHashMap<>();
 
@@ -268,6 +270,16 @@ public final class CameraEngine {
             @Override
             public void run() {
                 triggerFocus(normX, normY);
+            }
+        });
+    }
+
+    /** Tells the engine how the device is rotated so JPEG and DNG orientation match the screen. */
+    public void setDisplayRotation(final int degrees) {
+        bg.post(new Runnable() {
+            @Override
+            public void run() {
+                displayRotation = degrees;
             }
         });
     }
@@ -653,7 +665,7 @@ public final class CameraEngine {
             applyCommon(builder);
             builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,
                     CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE);
-            builder.set(CaptureRequest.JPEG_ORIENTATION, lens.sensorOrientation);
+            builder.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation());
             builder.set(CaptureRequest.JPEG_QUALITY, (byte) JPEG_QUALITY);
             session.capture(builder.build(), new CaptureCallbackAdapter() {
                 @Override
@@ -753,7 +765,7 @@ public final class CameraEngine {
             return;
         }
         final DngCreator dng = new DngCreator(characteristics, result);
-        dng.setOrientation(exifOrientation(lens.sensorOrientation));
+        dng.setOrientation(exifOrientation(jpegOrientation()));
         photoSaver.saveWith(PhotoSaver.MIME_DNG, ".dng", new PhotoSaver.StreamWriter() {
             @Override
             public void write(java.io.OutputStream out) throws java.io.IOException {
@@ -929,6 +941,19 @@ public final class CameraEngine {
     public static float evStep(CameraCharacteristics characteristics) {
         Rational step = characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
         return step != null ? step.floatValue() : 0f;
+    }
+
+    /**
+     * JPEG/DNG orientation for the current lens and display rotation. Back cameras subtract the
+     * display rotation; front cameras add it, because their frame is mirrored.
+     */
+    private int jpegOrientation() {
+        if (lens == null) {
+            return 0;
+        }
+        int sensor = lens.sensorOrientation;
+        int value = lens.front ? sensor + displayRotation : sensor - displayRotation;
+        return ((value % 360) + 360) % 360;
     }
 
     /** Whether the lens advertises RAW capture (REQUEST_AVAILABLE_CAPABILITIES_RAW). */

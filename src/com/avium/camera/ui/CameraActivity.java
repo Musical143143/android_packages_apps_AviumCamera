@@ -119,6 +119,7 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
 
         setupWindowInsets();
         setupPreview();
+        updateDisplayRotation();
         setupControls();
 
         if (hasCameraPermission()) {
@@ -126,6 +127,23 @@ public final class CameraActivity extends Activity implements CameraEngine.Liste
         } else {
             requestPermissions(new String[] {Manifest.permission.CAMERA}, REQUEST_PERMISSIONS);
         }
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        updateDisplayRotation();
+    }
+
+    /** Reads the current display rotation and passes it to the preview and the engine. */
+    private void updateDisplayRotation() {
+        android.view.Display display = getDisplay();
+        if (display == null) {
+            return;
+        }
+        int degrees = display.getRotation() * 90;
+        preview.setDisplayRotation(degrees);
+        engine.setDisplayRotation(degrees);
     }
 
     @Override
